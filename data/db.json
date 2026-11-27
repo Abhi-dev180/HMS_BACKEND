@@ -176,7 +176,36 @@
       "phone": null
     }
   ],
-  "hospitals": [],
+  "hospitals": [
+    {
+      "id": "1",
+      "name": "City Care Multi-Speciality Hospital",
+      "location": "South Delhi, New Delhi",
+      "icu": "24/7 Available",
+      "careType": "Multi-Speciality Care",
+      "specialty": "Cardiology, Orthopedics, Neurology, Pediatrics",
+      "beds": "350",
+      "contact": "+91 98765 43210",
+      "email": "info@citycarehospital.com",
+      "timings": "24/7 Emergency & OPD (8:00 AM - 8:00 PM)",
+      "emergency": "Yes",
+      "createdAt": "2026-11-27T04:57:18.797Z"
+    },
+    {
+      "id": "2",
+      "name": "Fortis Memorial Health Institute",
+      "location": "Gurugram, Haryana",
+      "icu": "Level 3 Advanced ICU",
+      "careType": "Super Speciality Hospital",
+      "specialty": "Pediatrics, Oncology, Cardiology, General Medicine",
+      "beds": "500",
+      "contact": "+91 98145 38354",
+      "email": "contact@fortishealth.com",
+      "timings": "24/7 Open",
+      "emergency": "Yes",
+      "createdAt": "2026-11-27T04:57:18.797Z"
+    }
+  ],
   "appointments": [
     {
       "id": "1789709681491",
@@ -2573,5 +2602,8 @@
       "createdAt": "2026-09-02T08:52:13.409Z",
       "updatedAt": "2026-09-02T08:52:13.409Z"
     }
-  ]
+  ],
+  "prescriptions": [],
+  "prescription_items": [],
+  "patient_medical_history": []
 }

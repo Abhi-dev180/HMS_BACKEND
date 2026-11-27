@@ -25,6 +25,7 @@ const calendarRoutes = require('./routes/calendarRoutes');
 const userRoutes = require('./routes/userRoutes');
 const serviceRoutes = require('./routes/serviceRoutes');
 const chatRoutes = require('./routes/chatRoutes');
+const prescriptionRoutes = require('./routes/prescriptionRoutes');
 
 
 const app = express();
@@ -115,6 +116,7 @@ app.use('/api/calendar', calendarRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/services', serviceRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/prescriptions', prescriptionRoutes);
 
 const { submitPublicFeedback } = require('./controllers/publicFeedbackController');
 app.post('/api/public-feedback', submitPublicFeedback);

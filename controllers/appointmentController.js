@@ -284,7 +284,7 @@ const generateAppointmentNumber = async () => {
     if (!exists) {
       const db = readDB();
       exists = (db.appointments || []).some(a => Number(a.appointment_number) === number);
-    }
+    } 
   } while (exists);
   return number;
 };
@@ -413,6 +413,8 @@ Scheduled via Pet Hospital Portal
   }
 };
 
+
+
 // ─── GET /api/appointments/booked-slots ──────────────────────
 const getBookedSlots = async (req, res) => {
   const { date, hospitalId } = req.query;
@@ -451,6 +453,7 @@ const getBookedSlots = async (req, res) => {
     return res.status(500).json({ message: 'Could not fetch booked slots' });
   }
 };
+
 
 // ─── POST /api/appointments (authenticated) ──────────────────
 const bookAppointment = async (req, res) => {
@@ -621,6 +624,7 @@ const bookAppointment = async (req, res) => {
   return res.status(201).json({ message: 'Appointment booked successfully', appointment: data });
 };
 
+
 // ─── POST /api/appointments/public (unauthenticated) ─────────
 const bookPublicAppointment = async (req, res) => {
   const {
@@ -652,6 +656,7 @@ const bookPublicAppointment = async (req, res) => {
   if (!hospitalId || !patientName || !patientPhone || !date || !time) {
     return res.status(400).json({ message: 'Hospital, patient name, mobile number, date and time are required' });
   }
+  
   if (!/^\d{10}$/.test(String(patientPhone).trim())) {
     return res.status(400).json({ message: 'Mobile number must be exactly 10 digits' });
   }

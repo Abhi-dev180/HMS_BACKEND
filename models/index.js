@@ -12,7 +12,10 @@ const getDefaultDB = () => ({
   calls: [],
   transcriptions: [],
   subscriptions: [],
-  services: []
+  services: [],
+  prescriptions: [],
+  prescription_items: [],
+  patient_medical_history: []
 });
 
 const readDB = () => {
@@ -33,7 +36,10 @@ const readDB = () => {
       calls: parsed.calls || [],
       transcriptions: parsed.transcriptions || [],
       subscriptions: parsed.subscriptions || [],
-      services: parsed.services || []
+      services: parsed.services || [],
+      prescriptions: parsed.prescriptions || [],
+      prescription_items: parsed.prescription_items || [],
+      patient_medical_history: parsed.patient_medical_history || []
     };
   } catch (error) {
     console.error('Error reading db:', error);
