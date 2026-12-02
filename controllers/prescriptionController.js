@@ -1,6 +1,7 @@
 const { supabase } = require('../config/supabase');
 const { readDB, writeDB } = require('../models');
 const { COMMON_MEDICATIONS } = require('../data/medications');
+const { generatePrescriptionPdf } = require('../services/prescriptionPdfService');
 
 // ─── GET /api/prescriptions/medicines/search ──────────────────
 // Autocomplete search for medicines, strengths, frequencies, and instructions
@@ -214,6 +215,71 @@ const getPrescriptions = async (req, res) => {
   }
 };
 
+// ─── GET /api/prescriptions/patient/:patientId ────────────────
+// Return all historical prescriptions for a given patient with JWT authorization checks
+const getPrescriptionsByPatient = async (req, res) => {
+  try {
+    const { patientId } = req.params;
+    const { role, id: userId, hospitalId } = req.user || {};
+
+    if (!patientId) {
+      return res.status(400).json({ message: 'patientId parameter is required' });
+    }
+
+    // JWT user authorization check: patients can only access their own prescriptions
+    if (role === 'user' && String(userId) !== String(patientId)) {
+      return res.status(403).json({ message: 'Forbidden: you can only view your own prescriptions' });
+    }
+
+    let prescriptions = [];
+
+    if (supabase) {
+      try {
+        let query = supabase
+          .from('prescriptions')
+          .select('*')
+          .eq('patientId', String(patientId))
+          .order('createdAt', { ascending: false });
+
+        if (role === 'admin' && hospitalId) {
+          query = query.eq('hospitalId', String(hospitalId));
+        }
+
+        const { data, error } = await query;
+        if (!error && Array.isArray(data) && data.length > 0) {
+          prescriptions = data;
+        }
+      } catch (e) {
+        // Fallback to local db.json
+      }
+    }
+
+    if (prescriptions.length === 0) {
+      const db = readDB();
+      let list = (db.prescriptions || []).filter(
+        (p) => String(p.patientId) === String(patientId)
+      );
+
+      if (role === 'admin' && hospitalId) {
+        list = list.filter((p) => String(p.hospitalId) === String(hospitalId));
+      }
+
+      list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+      const allItems = db.prescription_items || [];
+      prescriptions = list.map((p) => ({
+        ...p,
+        items: allItems.filter((item) => String(item.prescriptionId) === String(p.id))
+      }));
+    }
+
+    return res.json({ prescriptions });
+  } catch (error) {
+    console.error('Error fetching patient prescriptions:', error);
+    return res.status(500).json({ message: 'Failed to retrieve patient prescriptions' });
+  }
+};
+
 // ─── GET /api/prescriptions/:id ───────────────────────────────
 const getPrescriptionById = async (req, res) => {
   try {
@@ -258,9 +324,83 @@ const getPrescriptionById = async (req, res) => {
   }
 };
 
+// ─── POST /api/prescriptions/preview-pdf ──────────────────────
+// Generate real-time PDF buffer for in-app preview before doctor finalizes
+const previewPrescriptionPdf = async (req, res) => {
+  try {
+    const rxData = {
+      ...req.body,
+      doctorName: req.body.doctorName || req.user?.name || req.user?.hospital || 'Dr. Attending Physician',
+      hospital: req.body.hospital || req.user?.hospital || 'Medpark Health Center',
+      department: req.body.department || 'General Medicine',
+      createdAt: new Date().toISOString()
+    };
+
+    const pdfBuffer = await generatePrescriptionPdf(rxData);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="Prescription-Preview.pdf"');
+    res.setHeader('Content-Length', pdfBuffer.length);
+    return res.end(pdfBuffer);
+  } catch (error) {
+    console.error('Error generating prescription PDF preview:', error);
+    return res.status(500).json({ message: 'Failed to generate prescription PDF preview' });
+  }
+};
+
+// ─── GET /api/prescriptions/:id/pdf ───────────────────────────
+// View / Download existing prescription PDF by ID
+const getPrescriptionPdf = async (req, res) => {
+  try {
+    const { id } = req.params;
+    let prescription = null;
+    let items = [];
+
+    if (supabase) {
+      try {
+        const { data: rx } = await supabase.from('prescriptions').select('*').eq('id', id).maybeSingle();
+        if (rx) {
+          prescription = rx;
+          const { data: rxItems } = await supabase.from('prescription_items').select('*').eq('prescriptionId', id);
+          items = rxItems || [];
+        }
+      } catch (e) {}
+    }
+
+    if (!prescription) {
+      const db = readDB();
+      prescription = (db.prescriptions || []).find((p) => p.id === id);
+      if (prescription) {
+        items = (db.prescription_items || []).filter((item) => item.prescriptionId === id);
+      }
+    }
+
+    if (!prescription) {
+      return res.status(404).json({ message: 'Prescription not found' });
+    }
+
+    const pdfBuffer = await generatePrescriptionPdf({ ...prescription, items });
+
+    const isDownload = req.path.endsWith('/download') || req.query.download === 'true';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `${isDownload ? 'attachment' : 'inline'}; filename="Prescription-${id}.pdf"`
+    );
+    res.setHeader('Content-Length', pdfBuffer.length);
+    return res.end(pdfBuffer);
+  } catch (error) {
+    console.error('Error streaming prescription PDF:', error);
+    return res.status(500).json({ message: 'Failed to stream prescription PDF' });
+  }
+};
+
 module.exports = {
   createPrescription,
   getPrescriptions,
+  getPrescriptionsByPatient,
   getPrescriptionById,
-  searchMedicines
+  searchMedicines,
+  previewPrescriptionPdf,
+  getPrescriptionPdf
 };
