@@ -700,6 +700,37 @@ const sendProfileUpdatedEmail = ({ to, name, changes, updatedAt }) => {
   return send({ to, subject: 'Your Profile Has Been Updated', html });
 };
 
+const sendPrescriptionFinalizedEmail = async ({
+  to,
+  patientName,
+  doctorName,
+  hospitalName,
+  prescriptionId,
+  diagnosis,
+  pdfBuffer
+}) => {
+  if (!to) return { ok: false, skipped: true, reason: 'No recipient email' };
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b;">
+      <h2 style="color: #2563eb;">Your Digital Prescription is Ready</h2>
+      <p>Dear ${patientName || 'Patient'},</p>
+      <p>Dr. ${doctorName || 'Attending Physician'} at <strong>${hospitalName || 'Medpark City Center'}</strong> has finalized your prescription (<strong>${prescriptionId}</strong>).</p>
+      ${diagnosis ? `<p><strong>Diagnosis:</strong> ${diagnosis}</p>` : ''}
+      <p>Please find your official prescription PDF attached to this email.</p>
+      <p style="font-size: 12px; color: #64748b; margin-top: 24px;">This is an automated clinical notification.</p>
+    </div>
+  `;
+  const attachments = pdfBuffer
+    ? [{ filename: `Prescription-${prescriptionId}.pdf`, content: pdfBuffer, contentType: 'application/pdf' }]
+    : [];
+  return send({
+    to,
+    subject: `Official Prescription ${prescriptionId} - ${hospitalName || 'Hospital Management'}`,
+    html,
+    attachments
+  });
+};
+
 module.exports = {
   send,
   htmlToText,
@@ -733,5 +764,6 @@ module.exports = {
   sendInvoicePaidEmail,
   sendPaymentReceivedToSuperAdmin,
   sendAppointmentInvoiceEmail,
-  sendAppointmentPaymentFailedEmail
+  sendAppointmentPaymentFailedEmail,
+  sendPrescriptionFinalizedEmail
 };

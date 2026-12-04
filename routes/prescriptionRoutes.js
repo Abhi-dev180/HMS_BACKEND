@@ -5,6 +5,9 @@ const {
   getPrescriptions,
   getPrescriptionsByPatient,
   getPrescriptionById,
+  updatePrescription,
+  finalizePrescription,
+  resendPrescriptionEmail,
   searchMedicines,
   previewPrescriptionPdf,
   getPrescriptionPdf
@@ -31,6 +34,15 @@ router.get('/', authMiddleware, getPrescriptions);
 
 // Get historical prescriptions for a specific patient (Day 5)
 router.get('/patient/:patientId', authMiddleware, getPrescriptionsByPatient);
+
+// Update draft prescription (Day 8)
+router.put('/:id', authMiddleware, roleMiddleware(['admin', 'superadmin']), updatePrescription);
+
+// Finalize and lock prescription + send PDF email (Day 8 & Day 9)
+router.patch('/:id/finalize', authMiddleware, roleMiddleware(['admin', 'superadmin']), finalizePrescription);
+
+// Resend prescription PDF email (Day 9)
+router.post('/:id/resend-email', authMiddleware, roleMiddleware(['admin', 'superadmin']), resendPrescriptionEmail);
 
 // Get single prescription details by ID
 router.get('/:id', authMiddleware, getPrescriptionById);

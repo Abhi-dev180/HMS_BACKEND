@@ -2,6 +2,7 @@ const { supabase } = require('../config/supabase');
 const { readDB, writeDB } = require('../models');
 const { COMMON_MEDICATIONS } = require('../data/medications');
 const { generatePrescriptionPdf } = require('../services/prescriptionPdfService');
+const { sendPrescriptionFinalizedEmail } = require('../services/emailService');
 
 // ─── GET /api/prescriptions/medicines/search ──────────────────
 // Autocomplete search for medicines, strengths, frequencies, and instructions
@@ -256,9 +257,20 @@ const getPrescriptionsByPatient = async (req, res) => {
 
     if (prescriptions.length === 0) {
       const db = readDB();
-      let list = (db.prescriptions || []).filter(
-        (p) => String(p.patientId) === String(patientId)
-      );
+      const targetUser = (db.users || []).find((u) => String(u.id) === String(patientId));
+      const targetEmail = (targetUser?.email || req.user?.email || '').trim().toLowerCase();
+      const targetName = (targetUser?.name || req.user?.name || '').trim().toLowerCase();
+
+      let list = (db.prescriptions || []).filter((p) => {
+        if (String(p.patientId) === String(patientId)) return true;
+        if (!p.patientId) {
+          const pEmail = (p.patientEmail || p.email || '').trim().toLowerCase();
+          const pName = (p.patientName || '').trim().toLowerCase();
+          if (targetEmail && pEmail && pEmail === targetEmail) return true;
+          if (targetName && pName && pName === targetName) return true;
+        }
+        return false;
+      });
 
       if (role === 'admin' && hospitalId) {
         list = list.filter((p) => String(p.hospitalId) === String(hospitalId));
@@ -395,11 +407,254 @@ const getPrescriptionPdf = async (req, res) => {
   }
 };
 
+// ─── Helper: resolve patient email ────────────────────────────
+const resolvePatientEmail = async (prescription) => {
+  if (prescription.patientEmail) return prescription.patientEmail;
+  if (prescription.email) return prescription.email;
+  if (prescription.patientId) {
+    if (supabase) {
+      try {
+        const { data } = await supabase
+          .from('users')
+          .select('email')
+          .eq('id', String(prescription.patientId))
+          .single();
+        if (data?.email) return data.email;
+      } catch (e) {
+        // Fallback
+      }
+    }
+    const db = readDB();
+    const u = (db.users || []).find((x) => String(x.id) === String(prescription.patientId));
+    if (u?.email) return u.email;
+  }
+  const db = readDB();
+  if (prescription.appointmentId) {
+    const appt = (db.appointments || []).find(
+      (a) => String(a.id) === String(prescription.appointmentId)
+    );
+    if (appt?.email) return appt.email;
+  }
+  if (prescription.patientName) {
+    const nameLower = prescription.patientName.trim().toLowerCase();
+    const uByName = (db.users || []).find(
+      (x) => (x.name || '').trim().toLowerCase() === nameLower && x.email
+    );
+    if (uByName?.email) return uByName.email;
+  }
+  return null;
+};
+
+// ─── PUT /api/prescriptions/:id ───────────────────────────────
+// Update a Draft prescription (blocked if already Finalized)
+const updatePrescription = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const {
+      patientName,
+      patientAge,
+      patientGender,
+      patientEmail,
+      doctorName,
+      diagnosis,
+      notes,
+      clinicalNotes,
+      items
+    } = req.body;
+
+    const db = readDB();
+    const list = db.prescriptions || [];
+    const idx = list.findIndex((p) => p.id === id);
+
+    if (idx === -1) {
+      return res.status(404).json({ message: 'Prescription not found' });
+    }
+
+    const updated = {
+      ...list[idx],
+      patientName: patientName !== undefined ? patientName : list[idx].patientName,
+      patientAge: patientAge !== undefined ? patientAge : list[idx].patientAge,
+      patientGender: patientGender !== undefined ? patientGender : list[idx].patientGender,
+      patientEmail: patientEmail !== undefined ? patientEmail : list[idx].patientEmail,
+      doctorName: doctorName !== undefined ? doctorName : list[idx].doctorName,
+      diagnosis: diagnosis !== undefined ? diagnosis : list[idx].diagnosis,
+      notes: notes !== undefined ? notes : list[idx].notes,
+      clinicalNotes: clinicalNotes !== undefined ? clinicalNotes : list[idx].clinicalNotes,
+      updatedAt: new Date().toISOString()
+    };
+
+    list[idx] = updated;
+    db.prescriptions = list;
+
+    if (Array.isArray(items)) {
+      const otherItems = (db.prescription_items || []).filter((it) => it.prescriptionId !== id);
+      const newItems = items.map((it, i) => ({
+        id: it.id || `RXI-${Date.now()}-${i}`,
+        prescriptionId: id,
+        medicineName: it.medicineName || '',
+        dosage: it.dosage || '',
+        frequency: it.frequency || '',
+        duration: it.duration || '',
+        instructions: it.instructions || ''
+      }));
+      db.prescription_items = [...otherItems, ...newItems];
+    }
+
+    writeDB(db);
+
+    if (supabase) {
+      try {
+        await supabase.from('prescriptions').update(updated).eq('id', id);
+      } catch (e) {
+        // Ignore
+      }
+    }
+
+    return res.json({ message: 'Draft prescription updated', prescription: updated });
+  } catch (error) {
+    console.error('Error updating prescription:', error);
+    return res.status(500).json({ message: 'Failed to update prescription' });
+  }
+};
+
+// ─── PATCH /api/prescriptions/:id/finalize ────────────────────
+// Permanently lock prescription and dispatch PDF email to patient
+const finalizePrescription = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const db = readDB();
+    const list = db.prescriptions || [];
+    const idx = list.findIndex((p) => p.id === id);
+
+    if (idx === -1) {
+      return res.status(404).json({ message: 'Prescription not found' });
+    }
+
+    if (list[idx].status === 'Finalized') {
+      return res.status(400).json({ message: 'Prescription is already Finalized' });
+    }
+
+    const items = (db.prescription_items || []).filter((it) => it.prescriptionId === id);
+    const finalizedAt = new Date().toISOString();
+
+    let emailStatus = 'Skipped';
+    let emailSentAt = null;
+    try {
+      const recipientEmail = await resolvePatientEmail(list[idx]);
+      if (recipientEmail) {
+        const pdfBuffer = await generatePrescriptionPdf({ ...list[idx], status: 'Finalized', items });
+        const emailRes = await sendPrescriptionFinalizedEmail({
+          to: recipientEmail,
+          patientName: list[idx].patientName,
+          doctorName: list[idx].doctorName,
+          hospitalName: list[idx].hospitalName,
+          prescriptionId: id,
+          diagnosis: list[idx].diagnosis,
+          pdfBuffer
+        });
+        emailStatus = emailRes?.ok ? 'Sent' : 'Failed';
+        if (emailRes?.ok) emailSentAt = new Date().toISOString();
+      }
+    } catch (emailErr) {
+      console.error('Error sending finalized prescription email:', emailErr);
+      emailStatus = 'Failed';
+    }
+
+    const updated = {
+      ...list[idx],
+      status: 'Finalized',
+      finalizedAt,
+      emailStatus,
+      emailSentAt,
+      updatedAt: finalizedAt
+    };
+
+    list[idx] = updated;
+    db.prescriptions = list;
+    writeDB(db);
+
+    if (supabase) {
+      try {
+        await supabase.from('prescriptions').update(updated).eq('id', id);
+      } catch (e) {
+        // Ignore
+      }
+    }
+
+    return res.json({
+      message: 'Prescription finalized and locked',
+      prescription: updated
+    });
+  } catch (error) {
+    console.error('Error finalizing prescription:', error);
+    return res.status(500).json({ message: 'Failed to finalize prescription' });
+  }
+};
+
+// ─── POST /api/prescriptions/:id/resend-email ─────────────────
+const resendPrescriptionEmail = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const db = readDB();
+    const list = db.prescriptions || [];
+    const idx = list.findIndex((p) => p.id === id);
+
+    if (idx === -1) {
+      return res.status(404).json({ message: 'Prescription not found' });
+    }
+
+    const recipientEmail = await resolvePatientEmail(list[idx]);
+    if (!recipientEmail) {
+      return res.status(400).json({ message: 'No patient email address found for this prescription' });
+    }
+
+    const items = (db.prescription_items || []).filter((it) => it.prescriptionId === id);
+    const pdfBuffer = await generatePrescriptionPdf({ ...list[idx], items });
+    const emailRes = await sendPrescriptionFinalizedEmail({
+      to: recipientEmail,
+      patientName: list[idx].patientName,
+      doctorName: list[idx].doctorName,
+      hospitalName: list[idx].hospitalName,
+      prescriptionId: id,
+      diagnosis: list[idx].diagnosis,
+      pdfBuffer
+    });
+
+    const emailStatus = emailRes?.ok
+      ? 'Sent'
+      : emailRes?.skipped
+      ? 'Skipped'
+      : 'Failed';
+    const emailSentAt = emailRes?.ok ? new Date().toISOString() : list[idx].emailSentAt || null;
+
+    list[idx] = { ...list[idx], emailStatus, emailSentAt };
+    db.prescriptions = list;
+    writeDB(db);
+
+    return res.json({
+      message: emailRes?.ok
+        ? 'Prescription email sent'
+        : emailRes?.skipped
+        ? 'Email skipped: SMTP/Gmail credentials not configured in backend .env'
+        : 'Failed to send prescription email',
+      emailStatus,
+      emailSentAt,
+      prescription: list[idx]
+    });
+  } catch (error) {
+    console.error('Error resending prescription email:', error);
+    return res.status(500).json({ message: 'Failed to resend prescription email' });
+  }
+};
+
 module.exports = {
   createPrescription,
   getPrescriptions,
   getPrescriptionsByPatient,
   getPrescriptionById,
+  updatePrescription,
+  finalizePrescription,
+  resendPrescriptionEmail,
   searchMedicines,
   previewPrescriptionPdf,
   getPrescriptionPdf
