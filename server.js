@@ -28,6 +28,7 @@ const chatRoutes = require('./routes/chatRoutes');
 const prescriptionRoutes = require('./routes/prescriptionRoutes');
 const medicalRecordRoutes = require('./routes/medicalRecordRoutes');
 const labTestRoutes = require('./routes/labTestRoutes');
+const labOrderRoutes = require('./routes/labOrderRoutes');
 
 
 const app = express();
@@ -114,6 +115,7 @@ app.use('/api/registrations', registrationRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/medical-records', medicalRecordRoutes);
 app.use('/api/lab-tests', labTestRoutes);
+app.use('/api/lab-orders', labOrderRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/calendar', calendarRoutes);
