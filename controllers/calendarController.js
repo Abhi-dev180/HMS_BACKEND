@@ -84,16 +84,27 @@ const getCalendarEvents = async (req, res) => {
 
   try {
     // ─── Appointments ─────────────────────────────────────────
+    let appointments = [];
     let aq = supabase.from('appointments').select('*');
-    if (role === 'admin') aq = aq.eq('hospitalId', hospitalId);
-    else if (role !== 'superadmin') aq = aq.eq('userId', userId);
+    if (role === 'admin' && hospitalId) aq = aq.eq('hospitalId', String(hospitalId));
+    else if (role !== 'superadmin' && role !== 'admin' && userId) aq = aq.eq('userId', String(userId));
     if (from) aq = aq.gte('date', from);
     if (to) aq = aq.lte('date', to);
 
-    const { data: appointments, error: aErr } = await aq;
+    const { data: supaAppts, error: aErr } = await aq;
     if (aErr) {
-      console.error('[calendar] appointments error:', aErr);
-      return res.status(500).json({ message: 'Could not load calendar events' });
+      console.error('[calendar] appointments error, falling back to db.json:', aErr.message);
+      const { readDB } = require('../models');
+      const db = readDB();
+      appointments = (db.appointments || []).filter((a) => {
+        if (role === 'admin' && hospitalId && String(a.hospitalId) !== String(hospitalId)) return false;
+        if (role !== 'superadmin' && role !== 'admin' && userId && String(a.userId) !== String(userId)) return false;
+        if (from && a.date && a.date < from) return false;
+        if (to && a.date && a.date > to) return false;
+        return true;
+      });
+    } else {
+      appointments = supaAppts || [];
     }
 
     const events = (appointments || [])

@@ -423,6 +423,16 @@ const getBookedSlots = async (req, res) => {
   try {
     const bookedSlots = await getBookedSlotsForDate(date, hospitalId);
 
+    // Also include booked lab order slots for the same date and hospital
+    let labBookedSlots = [];
+    try {
+      const { readDB } = require('../models');
+      const db = readDB();
+      labBookedSlots = (db.lab_orders || [])
+        .filter((o) => o.scheduledDate === date && (!hospitalId || String(o.hospitalId) === String(hospitalId)) && o.scheduledTime)
+        .map((o) => o.scheduledTime);
+    } catch (_) {}
+
     // Calculate past slots if date is today or in past
     const todayStr = new Date().toISOString().split('T')[0];
     let pastSlots = [];
@@ -439,7 +449,7 @@ const getBookedSlots = async (req, res) => {
       pastSlots = ALLOWED_SLOTS.filter((slot) => slot < minTimeStr);
     }
 
-    const allUnavailable = Array.from(new Set([...(bookedSlots || []), ...pastSlots]));
+    const allUnavailable = Array.from(new Set([...(bookedSlots || []), ...labBookedSlots, ...pastSlots]));
     const freeSlots = ALLOWED_SLOTS.filter((slot) => !allUnavailable.includes(slot));
 
     return res.json({

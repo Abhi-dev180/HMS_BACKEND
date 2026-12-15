@@ -1233,6 +1233,62 @@
   ],
   "contacts": [
     {
+      "id": "gmail_1a25f40e66568704",
+      "supa_id": "b29d3e2f-8697-4a11-a98e-c2a6bfb3a54a",
+      "name": "Pinterest",
+      "email": "recommendations@explore.pinterest.com",
+      "subject": "baseline, isn't this you?",
+      "phone": "",
+      "message": "See more Was this email useful? Yes No Help Center · Privacy Policy · Terms &amp; Conditions · Unsubscribe from emails like this Pinterest. Inc · 651 Brannan Street · San Francisco · CA, 94107",
+      "source": "support_email",
+      "status": "new",
+      "attachments": [],
+      "created_at": "2026-12-10T09:20:17.000Z",
+      "updated_at": "2026-12-10T09:20:35.935Z"
+    },
+    {
+      "id": "gmail_1a25e5846541e456",
+      "supa_id": "fbfd41f9-7f6e-4b3d-ba9f-f9f4d4d268f6",
+      "name": "Zoom",
+      "email": "teamzoom@e.zoom.us",
+      "subject": "Quarterly notice about Zoom’s rules and regulations of service",
+      "phone": "",
+      "message": "As an admin or owner of a Zoom account, we are reaching out to you to share information regarding Zoom&#39;s rules and regulations governing the usage of Zoom services, as required by Indian law. ͏ ‌ ﻿",
+      "source": "support_email",
+      "status": "new",
+      "attachments": [],
+      "created_at": "2026-12-10T04:59:35.000Z",
+      "updated_at": "2026-12-10T05:06:29.867Z"
+    },
+    {
+      "id": "gmail_1a25e570e13332ca",
+      "supa_id": "fbed008f-7251-478b-992b-4445800b0d07",
+      "name": "Dribbble",
+      "email": "no-reply@n.dribbble.com",
+      "subject": "💳 Fintech App Design That Earns User Trust (and $1M+ in Funding)",
+      "phone": "",
+      "message": "Plus, patient engagement in healthcare apps, website problems that stall growth, pre-rebrand audits and client onboarding that builds trust ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌ ‌",
+      "source": "support_email",
+      "status": "new",
+      "attachments": [],
+      "created_at": "2026-12-10T05:04:52.000Z",
+      "updated_at": "2026-12-10T05:05:09.905Z"
+    },
+    {
+      "id": "gmail_1a25a1a943a45e85",
+      "supa_id": "bf1cd10a-68de-4069-91a7-bf284a5c7f54",
+      "name": "Pinterest",
+      "email": "recommendations@discover.pinterest.com",
+      "subject": "baseline, it's your moment",
+      "phone": "",
+      "message": "Harley Sportster Years to Avoid &amp; Best Alternatives for 2026 trending saree blouse designs VK Hairstyle Unlock the fundamental principles of MahaVastu to transform the energy of your living space",
+      "source": "support_email",
+      "status": "new",
+      "attachments": [],
+      "created_at": "2026-12-09T09:20:20.000Z",
+      "updated_at": "2026-12-09T09:20:41.323Z"
+    },
+    {
       "id": "gmail_1a23e1fdb33203e5",
       "supa_id": "3e5dfd21-a0c2-44ba-99c3-620da56cb8cc",
       "name": "Matador Jobs Team",
@@ -2960,5 +3016,6 @@
       "instructions": "Complete full course. Take after meals to avoid stomach upset."
     }
   ],
-  "patient_medical_history": []
+  "patient_medical_history": [],
+  "deleted_contact_ids": []
 }

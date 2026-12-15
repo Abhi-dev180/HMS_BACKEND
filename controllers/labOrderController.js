@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { supabase } = require('../config/supabase');
 const { readDB, writeDB } = require('../models');
+const { getBookedSlotsForDate } = require('../services/googleCalendarService');
 
 const SECRET = process.env.JWT_SECRET || 'secret123';
 
@@ -49,6 +50,17 @@ const createLabOrder = async (req, res) => {
 
     if (normalizedCollection === 'Home Collection' && (!homeAddress || !String(homeAddress).trim())) {
       return res.status(400).json({ message: 'Home address is required for Home Collection' });
+    }
+
+    if (scheduledDate && scheduledTime) {
+      const booked = await getBookedSlotsForDate(scheduledDate, hospitalId);
+      const dbCheck = readDB();
+      const labBooked = (dbCheck.lab_orders || []).some(
+        (o) => o.scheduledDate === scheduledDate && String(o.hospitalId) === String(hospitalId) && o.scheduledTime === scheduledTime
+      );
+      if ((booked && booked.includes(scheduledTime)) || labBooked) {
+        return res.status(409).json({ message: 'This time slot is already booked. Please choose another slot.' });
+      }
     }
 
     const parsedTests = Array.isArray(testIds) ? testIds : [];
@@ -125,6 +137,161 @@ const createLabOrder = async (req, res) => {
   }
 };
 
+// ─── GET /api/lab-orders/admin ───────────────────────────────
+const getAdminLabOrders = async (req, res) => {
+  try {
+    const { hospital_id, hospitalId, status, search } = req.query;
+    const effectiveHospitalId = hospital_id || hospitalId || (req.user?.role === 'admin' ? req.user?.hospitalId : null);
+    let orders = [];
+
+    if (supabase) {
+      try {
+        let query = supabase.from('lab_orders').select('*').order('createdAt', { ascending: false });
+        if (effectiveHospitalId) query = query.eq('hospitalId', String(effectiveHospitalId));
+        if (status && status !== 'ALL') query = query.eq('status', status);
+        const { data, error } = await query;
+        if (!error && Array.isArray(data)) {
+          orders = data;
+        }
+      } catch (e) {
+        // Fallback to local db.json
+      }
+    }
+
+    if (orders.length === 0) {
+      const db = readDB();
+      orders = db.lab_orders || [];
+      if (effectiveHospitalId) {
+        orders = orders.filter((o) => String(o.hospitalId) === String(effectiveHospitalId));
+      }
+      if (status && status !== 'ALL') {
+        orders = orders.filter((o) => (o.status || '').toLowerCase() === status.toLowerCase());
+      }
+    }
+
+    if (search && search.trim()) {
+      const q = search.trim().toLowerCase();
+      orders = orders.filter(
+        (o) =>
+          (o.orderNumber && o.orderNumber.toLowerCase().includes(q)) ||
+          (o.patientName && o.patientName.toLowerCase().includes(q)) ||
+          (o.patientPhone && o.patientPhone.toLowerCase().includes(q)) ||
+          (o.patientEmail && o.patientEmail.toLowerCase().includes(q)) ||
+          (o.hospitalName && o.hospitalName.toLowerCase().includes(q))
+      );
+    }
+
+    return res.json({ orders });
+  } catch (err) {
+    console.error('[labOrderController] getAdminLabOrders error:', err);
+    return res.status(500).json({ message: 'Failed to load lab orders' });
+  }
+};
+
+// ─── GET /api/lab-orders/my-orders ───────────────────────────
+const getMyLabOrders = async (req, res) => {
+  try {
+    const userId = req.user?.id ? String(req.user.id) : null;
+    const userEmail = req.user?.email ? String(req.user.email).toLowerCase() : null;
+    let orders = [];
+
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('lab_orders')
+          .select('*')
+          .order('createdAt', { ascending: false });
+        if (!error && Array.isArray(data)) {
+          orders = data.filter(
+            (o) =>
+              (userId && String(o.patientId) === userId) ||
+              (userEmail && (o.patientEmail || '').toLowerCase() === userEmail)
+          );
+        }
+      } catch (e) {
+        // Fallback to local db.json
+      }
+    }
+
+    if (orders.length === 0) {
+      const db = readDB();
+      orders = (db.lab_orders || []).filter(
+        (o) =>
+          (userId && String(o.patientId) === userId) ||
+          (userEmail && (o.patientEmail || '').toLowerCase() === userEmail)
+      );
+    }
+
+    return res.json({ orders });
+  } catch (err) {
+    console.error('[labOrderController] getMyLabOrders error:', err);
+    return res.status(500).json({ message: 'Failed to load your lab orders' });
+  }
+};
+
+const VALID_STATUSES = [
+  'Order Placed',
+  'Sample Collected',
+  'In Analysis',
+  'Report Ready',
+  'Delivered'
+];
+
+// ─── PATCH /api/lab-orders/:id/status ─────────────────────────
+const updateLabOrderStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+
+    if (!status || !VALID_STATUSES.includes(status)) {
+      return res.status(400).json({
+        message: `Invalid status. Must be one of: ${VALID_STATUSES.join(', ')}`
+      });
+    }
+
+    const now = new Date().toISOString();
+
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('lab_orders')
+          .update({ status, updatedAt: now })
+          .eq('id', String(id))
+          .select()
+          .single();
+
+        if (!error && data) {
+          return res.json({ message: 'Lab order status updated', order: data });
+        }
+      } catch (e) {
+        // Fallback to local db.json
+      }
+    }
+
+    const db = readDB();
+    db.lab_orders = db.lab_orders || [];
+    const idx = db.lab_orders.findIndex((o) => String(o.id) === String(id));
+    if (idx === -1) {
+      return res.status(404).json({ message: 'Lab order not found' });
+    }
+
+    db.lab_orders[idx] = {
+      ...db.lab_orders[idx],
+      status,
+      updatedAt: now
+    };
+    writeDB(db);
+
+    return res.json({ message: 'Lab order status updated', order: db.lab_orders[idx] });
+  } catch (err) {
+    console.error('[labOrderController] updateLabOrderStatus error:', err);
+    return res.status(500).json({ message: 'Failed to update lab order status' });
+  }
+};
+
 module.exports = {
-  createLabOrder
+  createLabOrder,
+  getAdminLabOrders,
+  getMyLabOrders,
+  updateLabOrderStatus
 };
