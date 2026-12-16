@@ -289,9 +289,77 @@ const updateLabOrderStatus = async (req, res) => {
   }
 };
 
+// ─── POST /api/lab-orders/:id/results ────────────────────────
+const submitLabOrderResults = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { results = [], verifiedBy = '' } = req.body || {};
+
+    if (!Array.isArray(results) || results.length === 0) {
+      return res.status(400).json({ message: 'Results array is required' });
+    }
+
+    const now = new Date().toISOString();
+    const verifier = verifiedBy || req.user?.name || req.user?.email || 'Lab Technician';
+
+    const processed = results.map((item, idx) => {
+      const numVal = parseFloat(item.observedValue);
+      const minVal = item.refMin !== undefined && item.refMin !== null && item.refMin !== '' ? Number(item.refMin) : null;
+      const maxVal = item.refMax !== undefined && item.refMax !== null && item.refMax !== '' ? Number(item.refMax) : null;
+
+      let isAbnormal = false;
+      if (!Number.isNaN(numVal)) {
+        if (minVal !== null && !Number.isNaN(minVal) && numVal < minVal) isAbnormal = true;
+        if (maxVal !== null && !Number.isNaN(maxVal) && numVal > maxVal) isAbnormal = true;
+      }
+
+      return {
+        id: `${Date.now()}_${idx}`,
+        orderId: String(id),
+        testId: item.testId ? String(item.testId) : null,
+        testName: String(item.testName || 'Parameter').trim(),
+        observedValue: String(item.observedValue ?? '').trim(),
+        refMin: minVal,
+        refMax: maxVal,
+        units: item.units ? String(item.units).trim() : '',
+        isAbnormal,
+        technicianNotes: item.technicianNotes ? String(item.technicianNotes).trim() : '',
+        verifiedBy: verifier,
+        verifiedAt: now,
+        createdAt: now
+      };
+    });
+
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('lab_test_results')
+          .insert(processed)
+          .select();
+        if (!error && Array.isArray(data)) {
+          return res.status(201).json({ message: 'Lab results saved', results: data });
+        }
+      } catch (e) {
+        // Fallback to local db.json
+      }
+    }
+
+    const db = readDB();
+    db.lab_test_results = db.lab_test_results || [];
+    db.lab_test_results.push(...processed);
+    writeDB(db);
+
+    return res.status(201).json({ message: 'Lab results saved', results: processed });
+  } catch (err) {
+    console.error('[labOrderController] submitLabOrderResults error:', err);
+    return res.status(500).json({ message: 'Failed to save lab results' });
+  }
+};
+
 module.exports = {
   createLabOrder,
   getAdminLabOrders,
   getMyLabOrders,
-  updateLabOrderStatus
+  updateLabOrderStatus,
+  submitLabOrderResults
 };
