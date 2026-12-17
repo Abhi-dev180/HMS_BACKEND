@@ -256,13 +256,23 @@ const createRegistration = async (req, res) => {
 
 // ─── GET /api/registrations/prefill/:token ────────────────────
 const getPrefill = async (req, res) => {
-  if (!isConfigured()) return notConfigured(res);
   const { token } = req.params;
-  const { data } = await supabase
-    .from('demo_bookings')
-    .select('hospital_name, contact_name, email, phone, city')
-    .eq('feedback_token', token)
-    .single();
+  let data = null;
+  if (supabase) {
+    try {
+      const { data: supaData } = await supabase
+        .from('demo_bookings')
+        .select('hospital_name, contact_name, email, phone, city')
+        .eq('feedback_token', token)
+        .maybeSingle();
+      if (supaData) data = supaData;
+    } catch (_) {}
+  }
+  if (!data) {
+    const { readDB } = require('../models');
+    const db = readDB();
+    data = (db.demos || []).find((d) => d.feedback_token === token) || null;
+  }
   if (!data) return res.json({ prefill: null });
   return res.json({
     prefill: {
@@ -405,7 +415,6 @@ const ensureAdminUser = async (reg) => {
 
 // ─── PATCH /api/registrations/:id ────────────────────────────
 const updateRegistrationStatus = async (req, res) => {
-  if (!isConfigured()) return notConfigured(res);
   const { id } = req.params;
   const { status } = req.body || {};
 
@@ -413,8 +422,18 @@ const updateRegistrationStatus = async (req, res) => {
     return res.status(400).json({ message: `status must be one of ${VALID_STATUS.join(', ')}` });
   }
 
-  const { data: reg, error: findErr } = await supabase.from(TABLE).select('*').eq('id', id).single();
-  if (findErr || !reg) return res.status(404).json({ message: 'Registration not found' });
+  let reg = null;
+  if (supabase) {
+    try {
+      const { data: supaReg } = await supabase.from(TABLE).select('*').eq('id', id).maybeSingle();
+      if (supaReg) reg = supaReg;
+    } catch (_) {}
+  }
+  const { readDB, writeDB } = require('../models');
+  const db = readDB();
+  const localIdx = (db.registrations || []).findIndex((r) => String(r.id) === String(id));
+  if (!reg && localIdx !== -1) reg = db.registrations[localIdx];
+  if (!reg) return res.status(404).json({ message: 'Registration not found' });
 
   const update = { status, updated_at: new Date().toISOString() };
 
@@ -428,150 +447,125 @@ const updateRegistrationStatus = async (req, res) => {
     if (status === 'approved') update.status = 'active';
 
     // ─── Fetch payment & subscription ──────────────────────
-    try {
-      let payment = null;
-      if (reg.booking_id) {
-        const p = await supabase.from('payments').select('*').eq('booking_id', reg.booking_id).order('created_at', { ascending: false }).limit(1).maybeSingle();
-        payment = p.data || null;
-      }
-      if (!payment) {
-        const p2 = await supabase.from('payments').select('*').eq('email', reg.email).order('created_at', { ascending: false }).limit(1).maybeSingle();
-        payment = p2.data || null;
-      }
-
-      // Update payment with the user_id now that the user is created
-      if (payment && !payment.user_id) {
-        const { error: payUpdErr } = await supabase.from('payments').update({
-          user_id: user.id,
-          updated_at: new Date().toISOString()
-        }).eq('id', payment.id);
-        if (payUpdErr) console.error('[registrations] Failed to update payment user_id:', payUpdErr);
-      }
-
-      if (!payment) {
-        console.warn('[registrations] No payment found for registration:', reg.id);
-      } else {
-        console.log('[registrations] Found payment:', payment.id, 'plan_key:', payment.plan_key);
-      }
-
-      let subscription = null;
-      if (payment && payment.subscription_id) {
-        const s = await supabase.from('subscriptions').select('*').eq('id', payment.subscription_id).maybeSingle();
-        subscription = s.data || null;
-      }
-      if (!subscription && payment?.stripe_session_id) {
-        const fallbackKey = `one_time_${payment.stripe_session_id}`;
-        const s = await supabase.from('subscriptions').select('*').eq('stripe_subscription_id', fallbackKey).maybeSingle();
-        subscription = s.data || null;
-      }
-
-      // If no subscription, create one from the payment
-      if (!subscription && payment && payment.plan_key) {
-        console.log('[registrations] No subscription found, creating one from payment...');
-        const plan = PLANS[payment.plan_key];
-        const start = new Date().toISOString();
-        const end = computeExpiry(start, plan);
-
-        const { data: newSub, error: insertError } = await supabase
-          .from('subscriptions')
-          .insert({
-            user_id: user.id,
-            hospital_id: reg.hospital_id || null,
-            plan_key: payment.plan_key,
-            plan_type: plan?.interval || 'monthly',
-            stripe_subscription_id: `one_time_${payment.stripe_session_id || 'manual'}`,
-            stripe_customer_id: null,
-            status: 'active',
-            start_date: start,
-            expiry_date: end,
-            amount: payment.amount || 0,
-            currency: payment.currency || 'usd',
-            updated_at: new Date().toISOString()
-          })
-          .select()
-          .single();
-
-        if (insertError) {
-          console.error('[registrations] Failed to create subscription:', insertError);
-        } else if (newSub) {
-          console.log('[registrations] Subscription created:', newSub.id);
-          subscription = newSub;
-          // Link payment to subscription
-          await supabase.from('payments').update({ subscription_id: newSub.id, updated_at: new Date().toISOString() }).eq('id', payment.id);
+    if (supabase) {
+      try {
+        let payment = null;
+        if (reg.booking_id) {
+          const p = await supabase.from('payments').select('*').eq('booking_id', reg.booking_id).order('created_at', { ascending: false }).limit(1).maybeSingle();
+          payment = p.data || null;
         }
-      } else if (subscription) {
-        // 🆕 Update subscription's user_id if it's null
-        if (!subscription.user_id) {
+        if (!payment) {
+          const p2 = await supabase.from('payments').select('*').eq('email', reg.email).order('created_at', { ascending: false }).limit(1).maybeSingle();
+          payment = p2.data || null;
+        }
+
+        if (payment && !payment.user_id) {
+          const { error: payUpdErr } = await supabase.from('payments').update({
+            user_id: user.id,
+            updated_at: new Date().toISOString()
+          }).eq('id', payment.id);
+          if (payUpdErr) console.error('[registrations] Failed to update payment user_id:', payUpdErr);
+        }
+
+        let subscription = null;
+        if (payment && payment.subscription_id) {
+          const s = await supabase.from('subscriptions').select('*').eq('id', payment.subscription_id).maybeSingle();
+          subscription = s.data || null;
+        }
+        if (!subscription && payment?.stripe_session_id) {
+          const fallbackKey = `one_time_${payment.stripe_session_id}`;
+          const s = await supabase.from('subscriptions').select('*').eq('stripe_subscription_id', fallbackKey).maybeSingle();
+          subscription = s.data || null;
+        }
+
+        if (!subscription && payment && payment.plan_key) {
+          const plan = PLANS[payment.plan_key];
+          const start = new Date().toISOString();
+          const end = computeExpiry(start, plan);
+
+          const { data: newSub, error: insertError } = await supabase
+            .from('subscriptions')
+            .insert({
+              user_id: user.id,
+              hospital_id: reg.hospital_id || null,
+              plan_key: payment.plan_key,
+              plan_type: plan?.interval || 'monthly',
+              stripe_subscription_id: `one_time_${payment.stripe_session_id || 'manual'}`,
+              stripe_customer_id: null,
+              status: 'active',
+              start_date: start,
+              expiry_date: end,
+              amount: payment.amount || 0,
+              currency: payment.currency || 'usd',
+              updated_at: new Date().toISOString()
+            })
+            .select()
+            .single();
+
+          if (!insertError && newSub) {
+            subscription = newSub;
+            await supabase.from('payments').update({ subscription_id: newSub.id, updated_at: new Date().toISOString() }).eq('id', payment.id);
+          }
+        } else if (subscription && !subscription.user_id) {
           const { data: updatedSub, error: updateSubErr } = await supabase
             .from('subscriptions')
             .update({ user_id: user.id, updated_at: new Date().toISOString() })
             .eq('id', subscription.id)
             .select()
             .single();
-          if (!updateSubErr && updatedSub) {
-            subscription = updatedSub;
-            console.log('[registrations] Updated subscription user_id to:', user.id);
-          } else {
-            console.error('[registrations] Failed to update subscription user_id:', updateSubErr);
-          }
+          if (!updateSubErr && updatedSub) subscription = updatedSub;
         }
-      }
 
-      // Now annotate the user with plan details
-      if (subscription) {
-        let start = subscription.start_date;
-        let end = subscription.expiry_date;
-        if (!start || !end) {
-          const plan = PLANS[subscription.plan_key];
-          start = start || new Date().toISOString();
-          end = end || computeExpiry(start, plan);
+        if (subscription) {
+          let start = subscription.start_date;
+          let end = subscription.expiry_date;
+          if (!start || !end) {
+            const plan = PLANS[subscription.plan_key];
+            start = start || new Date().toISOString();
+            end = end || computeExpiry(start, plan);
+          }
+          await annotateUserWithSubscription({
+            userId: user.id,
+            planKey: subscription.plan_key,
+            startDate: start,
+            expiryDate: end,
+            status: subscription.status
+          });
+        } else if (payment && payment.plan_key) {
+          const plan = PLANS[payment.plan_key];
+          const start = new Date().toISOString();
+          const end = computeExpiry(start, plan);
+          await annotateUserWithSubscription({
+            userId: user.id,
+            planKey: payment.plan_key,
+            startDate: start,
+            expiryDate: end,
+            status: 'active'
+          });
         }
-        console.log('[registrations] Annotating user with subscription:', {
-          userId: user.id,
-          start,
-          end,
-          planKey: subscription.plan_key
-        });
-        await annotateUserWithSubscription({
-          userId: user.id,
-          planKey: subscription.plan_key,
-          startDate: start,
-          expiryDate: end,
-          status: subscription.status
-        });
-      } else if (payment && payment.plan_key) {
-        // Fallback: annotate user directly from payment (no subscription record)
-        console.log('[registrations] No subscription, annotating user directly from payment');
-        const plan = PLANS[payment.plan_key];
-        const start = new Date().toISOString();
-        const end = computeExpiry(start, plan);
-        await annotateUserWithSubscription({
-          userId: user.id,
-          planKey: payment.plan_key,
-          startDate: start,
-          expiryDate: end,
-          status: 'active'
-        });
-      } else {
-        console.warn('[registrations] No payment or plan_key found, skipping user annotation');
+      } catch (e) {
+        console.error('[registrations] Error during subscription/annotation:', e);
       }
-    } catch (e) {
-      console.error('[registrations] Error during subscription/annotation:', e);
     }
 
     // ─── Delete Demo Booking ──────────────────────────────────
     try {
-      if (reg.booking_id) {
-        await supabase.from('demo_bookings').delete().eq('id', reg.booking_id);
-        broadcast('demo_deleted', { id: reg.booking_id });
-        console.log(`[registrations] Deleted demo booking ${reg.booking_id} after approval`);
-      } else if (reg.email) {
-        const { data: demosToDelete } = await supabase.from('demo_bookings').select('id').eq('email', reg.email);
-        if (demosToDelete && demosToDelete.length > 0) {
-          await supabase.from('demo_bookings').delete().eq('email', reg.email);
-          demosToDelete.forEach(d => broadcast('demo_deleted', { id: d.id }));
-          console.log(`[registrations] Deleted ${demosToDelete.length} demo booking(s) for email ${reg.email} after approval`);
+      if (supabase) {
+        if (reg.booking_id) {
+          await supabase.from('demo_bookings').delete().eq('id', reg.booking_id);
+          broadcast('demo_deleted', { id: reg.booking_id });
+        } else if (reg.email) {
+          const { data: demosToDelete } = await supabase.from('demo_bookings').select('id').eq('email', reg.email);
+          if (demosToDelete && demosToDelete.length > 0) {
+            await supabase.from('demo_bookings').delete().eq('email', reg.email);
+            demosToDelete.forEach((d) => broadcast('demo_deleted', { id: d.id }));
+          }
         }
+      }
+      if (db.demos) {
+        db.demos = db.demos.filter(
+          (d) => !(reg.booking_id && String(d.id) === String(reg.booking_id)) && !(reg.email && d.email === reg.email)
+        );
       }
     } catch (e) {
       console.error('[registrations] Error deleting demo booking:', e);
@@ -601,9 +595,21 @@ const updateRegistrationStatus = async (req, res) => {
     await Users.update(reg.admin_user_id, { active: true }).catch(() => {});
   }
 
-  const { data, error } = await supabase.from(TABLE).update(update).eq('id', id).select().single();
-  if (error) {
-    console.error('[registrations] status error:', error);
+  let data = null;
+  if (supabase) {
+    try {
+      const resUpd = await supabase.from(TABLE).update(update).eq('id', id).select().single();
+      if (!resUpd.error && resUpd.data) data = resUpd.data;
+    } catch (_) {}
+  }
+
+  if (localIdx !== -1) {
+    db.registrations[localIdx] = { ...db.registrations[localIdx], ...update };
+    if (!data) data = db.registrations[localIdx];
+  }
+  writeDB(db);
+
+  if (!data) {
     return res.status(500).json({ message: 'Could not update registration' });
   }
   const enhanced = await enhanceRegistration(data);
@@ -613,24 +619,41 @@ const updateRegistrationStatus = async (req, res) => {
 
 // ─── POST /api/registrations/:id/assign-hospital ──────────────
 const assignHospital = async (req, res) => {
-  if (!isConfigured()) return notConfigured(res);
   const { id } = req.params;
   const { hospitalId } = req.body || {};
   if (!hospitalId) return res.status(400).json({ message: 'hospitalId is required' });
 
-  const { data: reg, error: findErr } = await supabase.from(TABLE).select('*').eq('id', id).single();
-  if (findErr || !reg) return res.status(404).json({ message: 'Registration not found' });
+  let reg = null;
+  if (supabase) {
+    try {
+      const { data: supaReg } = await supabase.from(TABLE).select('*').eq('id', id).maybeSingle();
+      if (supaReg) reg = supaReg;
+    } catch (_) {}
+  }
+  const { readDB, writeDB } = require('../models');
+  const db = readDB();
+  const localIdx = (db.registrations || []).findIndex((r) => String(r.id) === String(id));
+  if (!reg && localIdx !== -1) reg = db.registrations[localIdx];
+  if (!reg) return res.status(404).json({ message: 'Registration not found' });
 
   if (reg.admin_user_id) {
     await Users.update(reg.admin_user_id, { hospitalId: String(hospitalId) }).catch(() => {});
   }
 
-  const { data, error } = await supabase
-    .from(TABLE)
-    .update({ hospital_id: String(hospitalId), updated_at: new Date().toISOString() })
-    .eq('id', id).select().single();
-  if (error) {
-    console.error('[registrations] assign error:', error);
+  const patch = { hospital_id: String(hospitalId), updated_at: new Date().toISOString() };
+  let data = null;
+  if (supabase) {
+    try {
+      const resUpd = await supabase.from(TABLE).update(patch).eq('id', id).select().single();
+      if (!resUpd.error && resUpd.data) data = resUpd.data;
+    } catch (_) {}
+  }
+  if (localIdx !== -1) {
+    db.registrations[localIdx] = { ...db.registrations[localIdx], ...patch };
+    writeDB(db);
+    if (!data) data = db.registrations[localIdx];
+  }
+  if (!data) {
     return res.status(500).json({ message: 'Could not assign hospital' });
   }
   const enhanced = await enhanceRegistration(data);
@@ -640,13 +663,16 @@ const assignHospital = async (req, res) => {
 
 // ─── DELETE /api/registrations/:id ────────────────────────────
 const deleteRegistration = async (req, res) => {
-  if (!isConfigured()) return notConfigured(res);
   const { id } = req.params;
-  const { error } = await supabase.from(TABLE).delete().eq('id', id);
-  if (error) {
-    console.error('[registrations] delete error:', error);
-    return res.status(500).json({ message: 'Could not delete registration' });
+  if (supabase) {
+    try {
+      await supabase.from(TABLE).delete().eq('id', id);
+    } catch (_) {}
   }
+  const { readDB, writeDB } = require('../models');
+  const db = readDB();
+  db.registrations = (db.registrations || []).filter((r) => String(r.id) !== String(id));
+  writeDB(db);
   broadcast('registration_deleted', { id });
   return res.json({ message: 'Registration deleted' });
 };

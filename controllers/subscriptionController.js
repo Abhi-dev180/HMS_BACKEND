@@ -6,7 +6,7 @@ const { sendSubscriptionExpiryReminder, sendSubscriptionExpired } = require('../
 // ─── Create subscription checkout ────────────────────────────
 const createSubscription = async (req, res) => {
   try {
-    const { planKey, hospitalId } = req.body;
+    const { planKey, hospitalId } = req.body || {};
     const userId = req.user?.id;
 
     if (!userId) {
@@ -61,7 +61,18 @@ const createSubscription = async (req, res) => {
       } catch (_) {}
     }
 
-    const { data: user } = await supabase.from('users').select('email').eq('id', userId).maybeSingle();
+    let user = null;
+    if (supabase) {
+      try {
+        const { data } = await supabase.from('users').select('email').eq('id', userId).maybeSingle();
+        user = data;
+      } catch (_) {}
+    }
+    if (!user) {
+      const { readDB } = require('../models');
+      const db = readDB();
+      user = (db.users || []).find((u) => String(u.id) === String(userId)) || null;
+    }
 
     const session = await stripeSvc.createSubscriptionCheckout({
       userId,
@@ -72,21 +83,24 @@ const createSubscription = async (req, res) => {
       booking: bookingDetails || reqBooking || null
     });
 
-    // Save payment intent to track
     const { PLANS } = require('../config/stripePlans');
     const planObj = PLANS[planKey] || PLANS['basic'];
     const userEmail = bookingDetails?.email || reqBooking?.email || user?.email || req.user?.email || null;
 
-    await supabase.from('payments').insert({
-      user_id: userId,
-      booking_id: bookingDetails?.id || null,
-      email: userEmail,
-      plan_key: planKey,
-      amount: planObj?.amount ? planObj.amount : 20000,
-      stripe_session_id: session.id,
-      currency: 'usd',
-      status: 'pending'
-    });
+    if (supabase) {
+      try {
+        await supabase.from('payments').insert({
+          user_id: userId,
+          booking_id: bookingDetails?.id || null,
+          email: userEmail,
+          plan_key: planKey,
+          amount: planObj?.amount ? planObj.amount : 20000,
+          stripe_session_id: session.id,
+          currency: 'usd',
+          status: 'pending'
+        });
+      } catch (_) {}
+    }
 
     return res.json({ url: session.url, sessionId: session.id });
   } catch (error) {
@@ -197,27 +211,50 @@ const cancelSubscription = async (req, res) => {
       return res.status(401).json({ message: 'User not authenticated' });
     }
 
-    const { data: subscription, error } = await supabase
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('status', 'active')
-      .limit(1)
-      .single();
+    let subscription = null;
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('subscriptions')
+          .select('*')
+          .eq('user_id', userId)
+          .eq('status', 'active')
+          .limit(1)
+          .single();
+        if (!error && data) subscription = data;
+      } catch (_) {}
+    }
 
-    if (error || !subscription) {
+    const { readDB, writeDB } = require('../models');
+    const db = readDB();
+    if (!subscription) {
+      subscription = (db.subscriptions || []).find(
+        (s) => String(s.user_id) === String(userId) && s.status === 'active'
+      ) || null;
+    }
+
+    if (!subscription) {
       return res.status(404).json({ message: 'No active subscription found' });
     }
 
-    await stripeSvc.cancelSubscription(subscription.stripe_subscription_id);
+    if (subscription.stripe_subscription_id && stripeSvc.isConfigured()) {
+      await stripeSvc.cancelSubscription(subscription.stripe_subscription_id);
+    }
 
-    await supabase
-      .from('subscriptions')
-      .update({
-        status: 'cancelled',
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', subscription.id);
+    const now = new Date().toISOString();
+    if (supabase) {
+      try {
+        await supabase
+          .from('subscriptions')
+          .update({ status: 'cancelled', updated_at: now })
+          .eq('id', subscription.id);
+      } catch (_) {}
+    }
+    const subIdx = (db.subscriptions || []).findIndex((s) => String(s.id) === String(subscription.id));
+    if (subIdx !== -1) {
+      db.subscriptions[subIdx] = { ...db.subscriptions[subIdx], status: 'cancelled', updated_at: now };
+      writeDB(db);
+    }
 
     // 🆕 Update the user row
     const { annotateUserWithSubscription } = require('../controllers/paymentController');
@@ -239,11 +276,24 @@ const cancelSubscription = async (req, res) => {
 // ─── Generate renewal link for a user ────────────────────────
 const generateRenewalLink = async (userId) => {
   const token = require('crypto').randomBytes(32).toString('hex');
+  const expiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
-  await supabase
-    .from('users')
-    .update({ renewal_token: token, renewal_token_expiry: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() })
-    .eq('id', userId);
+  if (supabase) {
+    try {
+      await supabase
+        .from('users')
+        .update({ renewal_token: token, renewal_token_expiry: expiry })
+        .eq('id', userId);
+    } catch (_) {}
+  }
+
+  const { readDB, writeDB } = require('../models');
+  const db = readDB();
+  const idx = (db.users || []).findIndex((u) => String(u.id) === String(userId));
+  if (idx !== -1) {
+    db.users[idx] = { ...db.users[idx], renewal_token: token, renewal_token_expiry: expiry };
+    writeDB(db);
+  }
 
   const baseUrl = process.env.FRONTEND_REDIRECT_URL || 'https://hospital-management-sigma-six.vercel.app';
   return `${baseUrl}/renew/${token}`;

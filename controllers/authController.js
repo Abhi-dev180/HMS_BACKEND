@@ -85,8 +85,9 @@ const signToken = (u) =>
 
 const login = async (req, res) => {
   try {
-    const email = (req.body.email || '').trim();
-    const password = (req.body.password || '').toString().trim();
+    const body = req.body || {};
+    const email = (body.email || '').trim();
+    const password = (body.password || '').toString().trim();
 
     if (!email || !password) {
       return res.status(400).json({ message: 'Email and password are required' });
@@ -151,7 +152,7 @@ const login = async (req, res) => {
             }
           }
           if (!user) {
-            user = await Users.create(newUserPayload);
+            user = await Users.insert({ id: Date.now().toString(), ...newUserPayload });
           }
         } catch (actErr) {
           console.error('Failed to auto-activate registration:', actErr);
@@ -217,7 +218,7 @@ const getAdmins = async (req, res) => {
 };
 
 const createAdmin = async (req, res) => {
-  const { name, email, mobile, hospital } = req.body;
+  const { name, email, mobile, hospital } = req.body || {};
   if (!name || !email) return res.status(400).json({ message: 'Name and email are required' });
   if (await Users.findByEmail(email)) return res.status(400).json({ message: 'User already exists' });
   const admin = await Users.insert({
@@ -229,7 +230,7 @@ const createAdmin = async (req, res) => {
 
 const updateAdmin = async (req, res) => {
   const { id } = req.params;
-  const { name, email, mobile, hospital } = req.body;
+  const { name, email, mobile, hospital } = req.body || {};
   const admin = await Users.findById(id);
   if (!admin || admin.role !== 'admin') return res.status(404).json({ message: 'Admin not found' });
   if (!name || !email) return res.status(400).json({ message: 'Name and email are required' });
@@ -298,7 +299,7 @@ const deleteUser = async (req, res) => {
 // POST /api/auth/forgot-password
 const forgotPassword = async (req, res) => {
   try {
-    const email = (req.body.email || '').trim();
+    const email = ((req.body && req.body.email) || '').trim();
     if (!email) return res.status(400).json({ message: 'Email is required' });
     const user = await Users.findByEmail(email);
     if (user) {
@@ -317,9 +318,10 @@ const forgotPassword = async (req, res) => {
 // POST /api/auth/reset-password
 const resetPassword = async (req, res) => {
   try {
-    const email = (req.body.email || '').trim();
-    const otp = (req.body.otp || '').toString().trim();
-    const newPassword = (req.body.newPassword || '').toString();
+    const body = req.body || {};
+    const email = (body.email || '').trim();
+    const otp = (body.otp || '').toString().trim();
+    const newPassword = (body.newPassword || '').toString();
     if (!email || !otp || !newPassword) return res.status(400).json({ message: 'Email, code and new password are required' });
     if (newPassword.length < 6) return res.status(400).json({ message: 'Password must be at least 6 characters' });
 
@@ -363,8 +365,50 @@ const refreshToken = async (req, res) => {
   }
 };
 
+const loginWithRenewal = async (req, res) => {
+  try {
+    const { renewalToken } = req.body || {};
+    if (!renewalToken) {
+      return res.status(400).json({ message: 'Renewal token is required' });
+    }
+
+    let user = null;
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .select('*')
+          .eq('renewal_token', renewalToken)
+          .gt('renewal_token_expiry', new Date().toISOString())
+          .maybeSingle();
+        if (!error && data) user = data;
+      } catch (_) {}
+    }
+
+    if (!user) {
+      const db = readDB();
+      user = (db.users || []).find(
+        (u) => u.renewal_token === renewalToken && u.renewal_token_expiry && new Date(u.renewal_token_expiry).getTime() > Date.now()
+      ) || null;
+    }
+
+    if (!user || user.active === false) {
+      return res.status(401).json({ message: 'Invalid or expired renewal token' });
+    }
+
+    const subscription = await getLatestSubscription(user.id);
+    return res.json({
+      token: signToken(user),
+      user: publicUser(user, subscription)
+    });
+  } catch (error) {
+    console.error('[auth] loginWithRenewal error:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
 module.exports = {
   login, register, refreshToken, getAdmins, createAdmin, updateAdmin, deleteAdmin,
   getAllUsers, createUser, updateUser, deleteUser, forgotPassword, resetPassword,
-  getLatestSubscription, publicUser
+  getLatestSubscription, publicUser, loginWithRenewal
 };

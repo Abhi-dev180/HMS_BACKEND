@@ -117,7 +117,7 @@ const getScheduleInfo = async (req, res) => {
 // POST /api/schedule/:token – book a slot
 const bookSlot = async (req, res) => {
   const { token } = req.params;
-  const { slot, scheduledAt } = req.body;
+  const { slot, scheduledAt } = req.body || {};
   const chosenSlot = slot || scheduledAt;
 
   if (!chosenSlot) {

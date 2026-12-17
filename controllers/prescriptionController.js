@@ -48,7 +48,7 @@ const createPrescription = async (req, res) => {
       vitals,
       items,
       status
-    } = req.body;
+    } = req.body || {};
 
     // Basic validation
     if (!patientName || !patientName.trim()) {
@@ -460,7 +460,7 @@ const updatePrescription = async (req, res) => {
       notes,
       clinicalNotes,
       items
-    } = req.body;
+    } = req.body || {};
 
     const db = readDB();
     const list = db.prescriptions || [];

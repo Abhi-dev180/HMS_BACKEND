@@ -29,6 +29,7 @@ const prescriptionRoutes = require('./routes/prescriptionRoutes');
 const medicalRecordRoutes = require('./routes/medicalRecordRoutes');
 const labTestRoutes = require('./routes/labTestRoutes');
 const labOrderRoutes = require('./routes/labOrderRoutes');
+const appointmentFeedbackRoutes = require('./routes/appointmentFeedbackRoutes');
 
 
 const app = express();
@@ -91,19 +92,6 @@ app.use((req, res, next) => {
 // ─── Routes ───────────────────────────────────────────────────
 app.use('/api/auth', authRoutes);
 app.use('/api/hospitals', hospitalRoutes);
-
-app.get('/api/appointments/by-number/:number', async (req, res) => {
-  const { number } = req.params;
-  const num = Number(number);
-  const { data, error } = await require('./config/supabase').supabase
-    .from('appointments')
-    .select('*')
-    .eq('appointment_number', num)
-    .maybeSingle();
-  if (error || !data) return res.status(404).json({ message: 'Not found' });
-  res.json(data);
-});
-
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api/contacts', contactRoutes);
 app.use('/api/calls', callRoutes);
@@ -129,21 +117,7 @@ app.post('/api/public-feedback', submitPublicFeedback);
 
 
 // ─── Appointment feedback routes ─────────────────────────────
-const { authMiddleware, roleMiddleware } = require('./middleware/authMiddleware');
-const {
-  getFeedbacks,
-  createFeedback,
-  updateFeedback,
-  deleteFeedback
-} = require('./controllers/appointmentFeedbackController');
-
-const appointmentFeedbackRouter = express.Router();
-appointmentFeedbackRouter.get('/', authMiddleware, getFeedbacks);
-appointmentFeedbackRouter.post('/', authMiddleware, createFeedback);
-appointmentFeedbackRouter.put('/:id', authMiddleware, roleMiddleware(['admin', 'superadmin']), updateFeedback);
-appointmentFeedbackRouter.delete('/:id', authMiddleware, roleMiddleware(['superadmin']), deleteFeedback);
-
-app.use('/api/appointment-feedbacks', appointmentFeedbackRouter);
+app.use('/api/appointment-feedbacks', appointmentFeedbackRoutes);
 
 // ─── Instant email testing endpoint ───────────────────────────
 const { sendTestEmail } = require('./services/emailService');
@@ -160,29 +134,53 @@ const { supabase } = require('./config/supabase');
 app.get('/api/auth/verify-renewal/:token', async (req, res) => {
   try {
     const { token } = req.params;
+    const nowIso = new Date().toISOString();
+    let user = null;
+    let subscription = null;
 
-    const { data: user, error } = await supabase
-      .from('users')
-      .select('id, email, name')
-      .eq('renewal_token', token)
-      .gt('renewal_token_expiry', new Date().toISOString())
-      .single();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .select('id, email, name')
+          .eq('renewal_token', token)
+          .gt('renewal_token_expiry', nowIso)
+          .single();
+        if (!error && data) {
+          user = data;
+          const { data: sub } = await supabase
+            .from('subscriptions')
+            .select('*')
+            .eq('user_id', user.id)
+            .eq('status', 'active')
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          subscription = sub || null;
+        }
+      } catch (e) {
+        console.warn('[verify-renewal] Supabase fallback:', e.message);
+      }
+    }
 
-    if (error || !user) {
+    if (!user) {
+      const { readDB } = require('./models');
+      const db = readDB();
+      const localUser = (db.users || []).find(
+        (u) => u.renewal_token === token && u.renewal_token_expiry && new Date(u.renewal_token_expiry).getTime() > Date.now()
+      );
+      if (localUser) {
+        user = { id: localUser.id, email: localUser.email, name: localUser.name };
+        subscription = (db.subscriptions || []).find((s) => String(s.user_id) === String(localUser.id) && s.status === 'active') || null;
+      }
+    }
+
+    if (!user) {
       return res.status(404).json({
         valid: false,
         message: 'Invalid or expired renewal link'
       });
     }
-
-    const { data: subscription } = await supabase
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('status', 'active')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
 
     return res.json({
       valid: true,

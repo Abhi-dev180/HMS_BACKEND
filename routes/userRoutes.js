@@ -857,48 +857,26 @@ const generateOtp = () => Math.floor(1000 + Math.random() * 9000);
 
 // ─── Send OTP ──────────────────────────────────────────────
 router.post('/send-otp', authMiddleware, async (req, res) => {
-  const { email } = req.body;
+  const { email } = req.body || {};
   if (!email) return res.status(400).json({ message: 'Email is required' });
 
   try {
-    // 1. Check if email is already taken by another user
-    const { data: existing, error: checkError } = await supabase
-      .from('users')
-      .select('id')
-      .eq('email', email)
-      .neq('id', req.user.id)
-      .maybeSingle();
-
-    if (checkError) throw checkError;
-    if (existing) {
+    const Users = require('../db/users');
+    const existing = await Users.findByEmail(email);
+    if (existing && String(existing.id) !== String(req.user.id)) {
       return res.status(409).json({ message: 'Email already in use' });
     }
 
-    // 2. Get user's name for personalisation
-    const { data: user, error: userError } = await supabase
-      .from('users')
-      .select('name')
-      .eq('id', req.user.id)
-      .single();
+    const user = await Users.findById(req.user.id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
 
-    if (userError) throw userError;
-
-    // 3. Generate OTP and expiry (milliseconds)
     const otp = generateOtp();
     const expires = Date.now() + 10 * 60 * 1000; // 10 minutes
+    await Users.update(req.user.id, { resetOtp: otp, resetOtpExpires: expires });
 
-    // 4. Save OTP to user record
-    const { error: updateError } = await supabase
-      .from('users')
-      .update({ resetOtp: otp, resetOtpExpires: expires })
-      .eq('id', req.user.id);
-
-    if (updateError) throw updateError;
-
-    // 5. Send OTP email
     await sendOtpEmail({
       to: email,
-      name: user?.name || 'User',
+      name: user.name || 'User',
       otp
     });
 
@@ -911,27 +889,20 @@ router.post('/send-otp', authMiddleware, async (req, res) => {
 
 // ─── Verify OTP ──────────────────────────────────────────────
 router.post('/verify-otp', authMiddleware, async (req, res) => {
-  const { otp } = req.body;
+  const { otp } = req.body || {};
   if (!otp) return res.status(400).json({ message: 'OTP is required' });
 
   try {
-    const { data: user, error } = await supabase
-      .from('users')
-      .select('resetOtp, resetOtpExpires')
-      .eq('id', req.user.id)
-      .single();
-
-    if (error || !user) {
+    const Users = require('../db/users');
+    const user = await Users.findById(req.user.id);
+    if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const storedOtp = user.resetOtp;
-    const expires = user.resetOtpExpires;
-
-    if (String(storedOtp) !== String(otp)) {
+    if (String(user.resetOtp) !== String(otp)) {
       return res.status(400).json({ message: 'Invalid OTP' });
     }
-    if (Date.now() > expires) {
+    if (Date.now() > (user.resetOtpExpires || 0)) {
       return res.status(400).json({ message: 'OTP expired' });
     }
 
@@ -949,7 +920,7 @@ router.put('/profile', authMiddleware, async (req, res) => {
     hospital, hospitalName, city, address, beds,
     gender, bloodGroup, dob, age, emergencyContact,
     specialty, emergency, department, otpVerified
-  } = req.body;
+  } = req.body || {};
   const userId = req.user.id;
 
   const finalName = (name !== undefined ? name : contactName);
@@ -1125,30 +1096,21 @@ router.put('/profile', authMiddleware, async (req, res) => {
 
 // ─── Change Password ─────────────────────────────────────────
 router.put('/change-password', authMiddleware, async (req, res) => {
-  const { currentPassword, newPassword } = req.body;
+  const { currentPassword, newPassword } = req.body || {};
   if (!currentPassword || !newPassword) {
     return res.status(400).json({ message: 'Current and new password required' });
   }
 
   try {
-    const { data: user, error } = await supabase
-      .from('users')
-      .select('password')
-      .eq('id', req.user.id)
-      .single();
-
-    if (error || !user) return res.status(404).json({ message: 'User not found' });
+    const Users = require('../db/users');
+    const user = await Users.findById(req.user.id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
 
     if (user.password !== currentPassword) {
       return res.status(401).json({ message: 'Current password is incorrect' });
     }
 
-    const { error: updateError } = await supabase
-      .from('users')
-      .update({ password: newPassword })
-      .eq('id', req.user.id);
-
-    if (updateError) throw updateError;
+    await Users.update(req.user.id, { password: newPassword });
 
     res.json({ message: 'Password updated successfully', password: newPassword });
   } catch (err) {

@@ -4,6 +4,11 @@ const { readDB, writeDB } = require('../models');
 
 const T = 'hospitals';
 
+const isNetErr = (err) =>
+  /fetch failed|timeout|ENOTFOUND|ECONNREFUSED|UND_ERR|circuit-breaker/i.test(
+    String(err && (err.message || err.details || err))
+  );
+
 const getHospitals = async (req, res) => {
   if (supabase) {
     try {
@@ -34,8 +39,9 @@ const getHospitalById = async (req, res) => {
 };
 
 const createHospital = async (req, res) => {
-  console.log('>>> createHospital called with name:', req.body.name);
-  const { name, location, icu, careType, specialty, beds, contact, videoUrl, imageUrl, adminName, adminEmail, adminPassword, timings, emergency } = req.body;
+  const body = req.body || {};
+  console.log('>>> createHospital called with name:', body.name);
+  const { name, location, icu, careType, specialty, beds, contact, videoUrl, imageUrl, adminName, adminEmail, adminPassword, timings, emergency } = body;
   if (!name || !location) return res.status(400).json({ message: 'Hospital name and location are required' });
 
   let inserted = null;
@@ -113,7 +119,7 @@ const updateHospital = async (req, res) => {
 
   if (!existing) return res.status(404).json({ message: 'Hospital not found' });
 
-  const { adminName, adminEmail, adminPassword, id: _ignore, ...hospitalUpdates } = req.body;
+  const { adminName, adminEmail, adminPassword, id: _ignore, ...hospitalUpdates } = req.body || {};
   const patch = { ...hospitalUpdates, ...(adminEmail ? { email: adminEmail } : {}) };
   if (!patch.imageUrl) delete patch.imageUrl;
 
@@ -147,7 +153,7 @@ const updateHospital = async (req, res) => {
 
 const updateOwnHospitalTimings = async (req, res) => {
   if (req.user.role !== 'admin') return res.status(403).json({ message: 'Only hospital admin can update timings' });
-  const { timings, emergency } = req.body;
+  const { timings, emergency } = req.body || {};
   let h = null;
   if (supabase) {
     try {

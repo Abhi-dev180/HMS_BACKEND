@@ -11,6 +11,10 @@ const { sendSubscriptionExpiryReminder, sendSubscriptionExpired } = require('./s
  */
 const runDailyExpiryChecks = async () => {
   console.log('[cron] Running daily expiry checks...');
+  if (!supabase) {
+    console.log('[cron] Supabase not configured — skipping remote expiry checks.');
+    return;
+  }
 
   // --- Send reminders for upcoming expirations ---
   const days = [7, 3, 1];
@@ -18,7 +22,6 @@ const runDailyExpiryChecks = async () => {
     const expiring = await getExpiringSubscriptions(d);
     for (const sub of expiring) {
       try {
-        // Fetch user email
         const { data: user } = await supabase
           .from('users')
           .select('email, name')

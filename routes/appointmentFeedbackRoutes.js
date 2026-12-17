@@ -5,12 +5,12 @@ const {
   getFeedbacks,
   createFeedback,
   updateFeedback,
-  deleteFeedback,
-  createPublicFeedback
+  deleteFeedback
 } = require('../controllers/appointmentFeedbackController');
+const { submitPublicFeedback } = require('../controllers/publicFeedbackController');
 
 
-router.post('/public', createPublicFeedback);
+router.post('/public', submitPublicFeedback);
 
 
 router.get('/', authMiddleware, getFeedbacks);

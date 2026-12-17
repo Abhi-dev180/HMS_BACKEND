@@ -7,7 +7,7 @@ const TABLE = 'demo_bookings';
 
 // ─── Create a new demo booking (public) ──────────────────────
 const createBooking = async (req, res) => {
-  const { hospitalName, contactName, email, phone, city, message, beds } = req.body;
+  const { hospitalName, contactName, email, phone, city, message, beds } = req.body || {};
 
   if (!hospitalName || !contactName || !email) {
     return res.status(400).json({ message: 'hospitalName, contactName and email are required' });
@@ -263,7 +263,7 @@ const inviteToSchedule = async (req, res) => {
 // ─── Update booking details (superadmin) ────────────────────
 const updateBooking = async (req, res) => {
   const { id } = req.params;
-  const updates = req.body;
+  const updates = req.body || {};
 
   try {
     let data = null;

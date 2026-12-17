@@ -42,7 +42,7 @@ router.post('/create-checkout-session', async (req, res) => {
       return res.status(503).json({ message: 'Stripe not configured' });
     }
 
-    const { booking, feedbackToken, planKey } = req.body;
+    const { booking, feedbackToken, planKey } = req.body || {};
 
     // Validate required fields
     if (!booking) {
@@ -61,18 +61,22 @@ router.post('/create-checkout-session', async (req, res) => {
 
     // ─── Get the real booking ID from the feedback token ───
     let bookingId = null;
-    if (feedbackToken) {
-      const { data: bookingData, error: bookingError } = await supabase
-        .from('demo_bookings')
-        .select('id')
-        .eq('feedback_token', feedbackToken)
-        .maybeSingle(); // use maybeSingle() to avoid error if not found
-      if (!bookingError && bookingData) {
-        bookingId = bookingData.id;
-        console.log('[payment] Found booking ID from feedback token:', bookingId);
-      } else {
-        console.log('[payment] No booking found for feedback token:', feedbackToken);
-      }
+    if (feedbackToken && supabase) {
+      try {
+        const { data: bookingData, error: bookingError } = await supabase
+          .from('demo_bookings')
+          .select('id')
+          .eq('feedback_token', feedbackToken)
+          .maybeSingle();
+        if (!bookingError && bookingData) {
+          bookingId = bookingData.id;
+        }
+      } catch (_) {}
+    }
+    if (!bookingId && feedbackToken) {
+      const db = readDB();
+      const localBooking = (db.demos || []).find((d) => d.feedback_token === feedbackToken);
+      if (localBooking) bookingId = localBooking.id;
     }
 
     // If still null, try using the booking.id from the request if it's a valid UUID
@@ -87,22 +91,22 @@ router.post('/create-checkout-session', async (req, res) => {
       planKey: planKey || 'basic'
     });
 
-    // Insert a pending payment record with the correct booking_id
     const plan = PLANS[planKey] || PLANS['basic'];
-    const { error: insertError } = await supabase.from('payments').insert({
-      booking_id: bookingId,      // now uses the real booking ID (or null if not found)
-      email: booking.email,
-      stripe_session_id: session.id,
-      plan_key: planKey || 'basic',
-      amount: plan.amount,
-      currency: 'usd',
-      status: 'pending'
-    });
-
-    if (insertError) {
-      console.error('[payments] insert error:', insertError);
-    } else {
-      console.log('[payments] Pending payment record inserted for session:', session.id, 'booking_id:', bookingId);
+    if (supabase) {
+      try {
+        const { error: insertError } = await supabase.from('payments').insert({
+          booking_id: bookingId,
+          email: booking.email,
+          stripe_session_id: session.id,
+          plan_key: planKey || 'basic',
+          amount: plan.amount,
+          currency: 'usd',
+          status: 'pending'
+        });
+        if (insertError) console.error('[payments] insert error:', insertError);
+      } catch (e) {
+        console.warn('[payments] insert fallback:', e.message);
+      }
     }
 
     return res.json({
@@ -144,7 +148,7 @@ router.post('/create-appointment-checkout', async (req, res) => {
     }
 
     if (!stripeSvc.isConfigured()) {
-      return res.status(533).json({ message: 'Stripe not configured' });
+      return res.status(503).json({ message: 'Stripe not configured' });
     }
 
     const cleanDate = bookingDetails.date || new Date().toISOString().split('T')[0];
@@ -403,34 +407,38 @@ const razorpaySvc = require('../services/razorpayService');
 
 router.post('/paypal/create-order', async (req, res) => {
   try {
-    const { booking, planKey, returnUrl, cancelUrl } = req.body;
+    const { booking, planKey, returnUrl, cancelUrl } = req.body || {};
 
     // Prevent double payments
-    if (booking?.id && isValidUUID(booking.id)) {
-      const { data: dbPayment } = await supabase
-        .from('payments')
-        .select('status')
-        .eq('booking_id', booking.id)
-        .eq('status', 'paid')
-        .maybeSingle();
-      if (dbPayment) {
-        return res.status(400).json({ message: 'Payment already completed for this booking' });
-      }
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        const { data: dbPayment } = await supabase
+          .from('payments')
+          .select('status')
+          .eq('booking_id', booking.id)
+          .eq('status', 'paid')
+          .maybeSingle();
+        if (dbPayment) {
+          return res.status(400).json({ message: 'Payment already completed for this booking' });
+        }
+      } catch (_) {}
     }
 
     const plan = PLANS[planKey] || PLANS['basic'];
     const order = await paypalSvc.createOrder({ booking, planKey, amount: plan.amount, returnUrl, cancelUrl });
 
-    if (booking?.id && isValidUUID(booking.id)) {
-      await supabase.from('payments').insert({
-        booking_id: booking.id,
-        email: booking.email || 'customer@example.com',
-        paypal_order_id: order.id,
-        plan_key: planKey || 'basic',
-        amount: plan.amount,
-        currency: 'usd',
-        status: 'pending'
-      });
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        await supabase.from('payments').insert({
+          booking_id: booking.id,
+          email: booking.email || 'customer@example.com',
+          paypal_order_id: order.id,
+          plan_key: planKey || 'basic',
+          amount: plan.amount,
+          currency: 'usd',
+          status: 'pending'
+        });
+      } catch (_) {}
     }
 
     res.json(order);
@@ -442,7 +450,7 @@ router.post('/paypal/create-order', async (req, res) => {
 
 router.post('/paypal/capture-order', async (req, res) => {
   try {
-    const { orderId, booking, planKey } = req.body;
+    const { orderId, booking, planKey } = req.body || {};
     const capture = await paypalSvc.captureOrder(orderId);
     const plan = PLANS[planKey] || PLANS['basic'];
 
@@ -450,42 +458,45 @@ router.post('/paypal/capture-order', async (req, res) => {
     let updatedDemo = null;
     let validBookingId = booking?.id && isValidUUID(booking.id) ? booking.id : null;
 
-    if (validBookingId) {
-      const { data } = await supabase
-        .from("demo_bookings")
-        .update({
-          status: "completed",
-          stripe_invoice_id: capture.id, // using capture ID as transaction/billing ID
-          amount: plan.amount,
-          currency: 'usd',
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", validBookingId)
-        .select()
-        .single();
-
-      updatedDemo = data;
+    if (validBookingId && supabase) {
+      try {
+        const { data } = await supabase
+          .from("demo_bookings")
+          .update({
+            status: "completed",
+            stripe_invoice_id: capture.id,
+            amount: plan.amount,
+            currency: 'usd',
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", validBookingId)
+          .select()
+          .single();
+        updatedDemo = data;
+      } catch (_) {}
     }
 
-    // Update record in payments table so SuperAdmin UI sees it
-    const { data: updatedPay, error: updErr } = await supabase.from('payments').update({
-      stripe_session_id: capture.id,
-      status: 'paid'
-    }).eq('booking_id', validBookingId).select();
+    if (supabase) {
+      try {
+        const { data: updatedPay, error: updErr } = await supabase.from('payments').update({
+          stripe_session_id: capture.id,
+          status: 'paid'
+        }).eq('booking_id', validBookingId).select();
 
-    if (updErr) console.error('[PayPal] Payment update error:', updErr);
+        if (updErr) console.error('[PayPal] Payment update error:', updErr);
 
-    // Fallback: If no pending payment existed to update, insert a new one
-    if (!updatedPay || updatedPay.length === 0) {
-      await supabase.from('payments').insert({
-        booking_id: validBookingId,
-        email: booking?.email || 'customer@example.com',
-        stripe_session_id: capture.id,
-        plan_key: planKey || 'basic',
-        amount: plan.amount,
-        currency: 'usd',
-        status: 'paid'
-      });
+        if (!updatedPay || updatedPay.length === 0) {
+          await supabase.from('payments').insert({
+            booking_id: validBookingId,
+            email: booking?.email || 'customer@example.com',
+            stripe_session_id: capture.id,
+            plan_key: planKey || 'basic',
+            amount: plan.amount,
+            currency: 'usd',
+            status: 'paid'
+          });
+        }
+      } catch (_) {}
     }
 
     const startDate = new Date().toLocaleDateString();
@@ -550,35 +561,39 @@ router.post('/paypal/capture-order', async (req, res) => {
 // ─── Razorpay Routes ───────────────────────────────────────────
 router.post('/razorpay/create-order', async (req, res) => {
   try {
-    const { booking, planKey, amount } = req.body;
+    const { booking, planKey, amount } = req.body || {};
 
     // Prevent double payments
-    if (booking?.id && isValidUUID(booking.id)) {
-      const { data: dbPayment } = await supabase
-        .from('payments')
-        .select('status')
-        .eq('booking_id', booking.id)
-        .eq('status', 'paid')
-        .maybeSingle();
-      if (dbPayment) {
-        return res.status(400).json({ message: 'Payment already completed for this booking' });
-      }
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        const { data: dbPayment } = await supabase
+          .from('payments')
+          .select('status')
+          .eq('booking_id', booking.id)
+          .eq('status', 'paid')
+          .maybeSingle();
+        if (dbPayment) {
+          return res.status(400).json({ message: 'Payment already completed for this booking' });
+        }
+      } catch (_) {}
     }
 
     const plan = planKey ? (PLANS[planKey] || PLANS['basic']) : null;
     const orderAmount = amount !== undefined ? Number(amount) : (plan ? plan.amount : 500);
     const order = await razorpaySvc.createOrder({ booking, planKey, amount: orderAmount });
 
-    if (booking?.id && isValidUUID(booking.id)) {
-      await supabase.from('payments').insert({
-        booking_id: booking.id,
-        email: booking.email || 'customer@example.com',
-        razorpay_order_id: order.id,
-        plan_key: planKey || 'appointment',
-        amount: orderAmount,
-        currency: 'INR',
-        status: 'pending'
-      });
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        await supabase.from('payments').insert({
+          booking_id: booking.id,
+          email: booking.email || 'customer@example.com',
+          razorpay_order_id: order.id,
+          plan_key: planKey || 'appointment',
+          amount: orderAmount,
+          currency: 'INR',
+          status: 'pending'
+        });
+      } catch (_) {}
     }
 
     res.json(order);
@@ -590,7 +605,7 @@ router.post('/razorpay/create-order', async (req, res) => {
 
 router.post('/razorpay/verify-payment', async (req, res) => {
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, booking, planKey } = req.body;
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, booking, planKey } = req.body || {};
 
     const isValid = razorpaySvc.verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
     if (!isValid) {
@@ -604,42 +619,45 @@ router.post('/razorpay/verify-payment', async (req, res) => {
     let updatedDemo = null;
     let validBookingId = booking?.id && isValidUUID(booking.id) ? booking.id : null;
 
-    if (validBookingId) {
-      const { data } = await supabase
-        .from("demo_bookings")
-        .update({
-          status: "completed",
-          stripe_invoice_id: transactionId,
-          amount: plan.amount,
-          currency: 'usd',
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", validBookingId)
-        .select()
-        .single();
-
-      updatedDemo = data;
+    if (validBookingId && supabase) {
+      try {
+        const { data } = await supabase
+          .from("demo_bookings")
+          .update({
+            status: "completed",
+            stripe_invoice_id: transactionId,
+            amount: plan.amount,
+            currency: 'usd',
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", validBookingId)
+          .select()
+          .single();
+        updatedDemo = data;
+      } catch (_) {}
     }
 
-    // Update record in payments table so SuperAdmin UI sees it
-    const { data: updatedPay, error: updErr } = await supabase.from('payments').update({
-      stripe_session_id: transactionId,
-      status: 'paid'
-    }).eq('booking_id', validBookingId).select();
+    if (supabase) {
+      try {
+        const { data: updatedPay, error: updErr } = await supabase.from('payments').update({
+          stripe_session_id: transactionId,
+          status: 'paid'
+        }).eq('booking_id', validBookingId).select();
 
-    if (updErr) console.error('[Razorpay] Payment update error:', updErr);
+        if (updErr) console.error('[Razorpay] Payment update error:', updErr);
 
-    // Fallback: If no pending payment existed to update, insert a new one
-    if (!updatedPay || updatedPay.length === 0) {
-      await supabase.from('payments').insert({
-        booking_id: validBookingId,
-        email: booking?.email || 'customer@example.com',
-        stripe_session_id: transactionId,
-        plan_key: planKey || 'basic',
-        amount: plan.amount,
-        currency: 'usd',
-        status: 'paid'
-      });
+        if (!updatedPay || updatedPay.length === 0) {
+          await supabase.from('payments').insert({
+            booking_id: validBookingId,
+            email: booking?.email || 'customer@example.com',
+            stripe_session_id: transactionId,
+            plan_key: planKey || 'basic',
+            amount: plan.amount,
+            currency: 'usd',
+            status: 'paid'
+          });
+        }
+      } catch (_) {}
     }
 
     const startDate = new Date().toLocaleDateString();
@@ -706,18 +724,20 @@ const cashfreeSvc = require('../services/cashfreeService');
 
 router.post('/cashfree/create-order', async (req, res) => {
   try {
-    const { booking, planKey, amount } = req.body;
+    const { booking, planKey, amount } = req.body || {};
 
-    if (booking?.id && isValidUUID(booking.id)) {
-      const { data: dbPayment } = await supabase
-        .from('payments')
-        .select('status')
-        .eq('booking_id', booking.id)
-        .eq('status', 'paid')
-        .maybeSingle();
-      if (dbPayment) {
-        return res.status(400).json({ message: 'Payment already completed for this booking' });
-      }
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        const { data: dbPayment } = await supabase
+          .from('payments')
+          .select('status')
+          .eq('booking_id', booking.id)
+          .eq('status', 'paid')
+          .maybeSingle();
+        if (dbPayment) {
+          return res.status(400).json({ message: 'Payment already completed for this booking' });
+        }
+      } catch (_) {}
     }
 
     const plan = PLANS[planKey] || PLANS['basic'];
@@ -731,16 +751,18 @@ router.post('/cashfree/create-order', async (req, res) => {
       phone: booking?.phone || "9999999999"
     });
 
-    if (booking?.id && isValidUUID(booking.id)) {
-      await supabase.from('payments').insert({
-        booking_id: booking.id,
-        email: booking.email || 'customer@example.com',
-        stripe_session_id: orderId,
-        plan_key: planKey || 'basic',
-        amount: finalAmount,
-        currency: 'inr',
-        status: 'pending'
-      });
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        await supabase.from('payments').insert({
+          booking_id: booking.id,
+          email: booking.email || 'customer@example.com',
+          stripe_session_id: orderId,
+          plan_key: planKey || 'basic',
+          amount: finalAmount,
+          currency: 'inr',
+          status: 'pending'
+        });
+      } catch (_) {}
     }
 
     res.json({ payment_session_id: order.payment_session_id, order_id: orderId });
@@ -752,7 +774,7 @@ router.post('/cashfree/create-order', async (req, res) => {
 
 router.post('/cashfree/verify-payment', async (req, res) => {
   try {
-    const { order_id, booking, planKey } = req.body;
+    const { order_id, booking, planKey } = req.body || {};
     const orderData = await cashfreeSvc.getOrder(order_id);
 
     if (orderData.order_status !== 'PAID') {
@@ -765,37 +787,42 @@ router.post('/cashfree/verify-payment', async (req, res) => {
     let updatedDemo = null;
     let validBookingId = booking?.id && isValidUUID(booking.id) ? booking.id : null;
 
-    if (validBookingId) {
-      const { data } = await supabase
-        .from("demo_bookings")
-        .update({
-          status: "completed",
-          stripe_invoice_id: transactionId,
-          amount: plan.amount,
-          currency: 'inr',
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", validBookingId)
-        .select()
-        .single();
-
-      updatedDemo = data;
+    if (validBookingId && supabase) {
+      try {
+        const { data } = await supabase
+          .from("demo_bookings")
+          .update({
+            status: "completed",
+            stripe_invoice_id: transactionId,
+            amount: plan.amount,
+            currency: 'inr',
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", validBookingId)
+          .select()
+          .single();
+        updatedDemo = data;
+      } catch (_) {}
     }
 
-    const { data: updatedPay, error: updErr } = await supabase.from('payments').update({
-      status: 'paid'
-    }).eq('booking_id', validBookingId).select();
+    if (supabase) {
+      try {
+        const { data: updatedPay } = await supabase.from('payments').update({
+          status: 'paid'
+        }).eq('booking_id', validBookingId).select();
 
-    if (!updatedPay || updatedPay.length === 0) {
-      await supabase.from('payments').insert({
-        booking_id: validBookingId,
-        email: booking?.email || 'customer@example.com',
-        stripe_session_id: transactionId,
-        plan_key: planKey || 'basic',
-        amount: plan.amount,
-        currency: 'inr',
-        status: 'paid'
-      });
+        if (!updatedPay || updatedPay.length === 0) {
+          await supabase.from('payments').insert({
+            booking_id: validBookingId,
+            email: booking?.email || 'customer@example.com',
+            stripe_session_id: transactionId,
+            plan_key: planKey || 'basic',
+            amount: plan.amount,
+            currency: 'inr',
+            status: 'paid'
+          });
+        }
+      } catch (_) {}
     }
 
     const startDate = new Date().toLocaleDateString();
@@ -858,19 +885,21 @@ router.get('/payu/config', (req, res) => {
 // Create PayU Payment payload (with SHA-512 request hash)
 router.post('/payu/create-payment', async (req, res) => {
   try {
-    const { booking, planKey, amount, appointmentDetails, returnUrl } = req.body;
+    const { booking, planKey, amount, appointmentDetails, returnUrl } = req.body || {};
 
     // Double payment check for demo bookings
-    if (booking?.id && isValidUUID(booking.id)) {
-      const { data: dbPayment } = await supabase
-        .from('payments')
-        .select('status')
-        .eq('booking_id', booking.id)
-        .eq('status', 'paid')
-        .maybeSingle();
-      if (dbPayment) {
-        return res.status(400).json({ message: 'Payment already completed for this booking' });
-      }
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        const { data: dbPayment } = await supabase
+          .from('payments')
+          .select('status')
+          .eq('booking_id', booking.id)
+          .eq('status', 'paid')
+          .maybeSingle();
+        if (dbPayment) {
+          return res.status(400).json({ message: 'Payment already completed for this booking' });
+        }
+      } catch (_) {}
     }
 
     let appointmentId = appointmentDetails?.id || null;
@@ -967,16 +996,18 @@ router.post('/payu/create-payment', async (req, res) => {
     });
 
     // Record pending payment in payments table
-    if (booking?.id && isValidUUID(booking.id)) {
-      await supabase.from('payments').insert({
-        booking_id: booking.id,
-        email: booking.email || 'customer@example.com',
-        stripe_session_id: payload.txnid,
-        plan_key: planKey || 'basic',
-        amount: finalAmount,
-        currency: 'inr',
-        status: 'pending'
-      });
+    if (booking?.id && isValidUUID(booking.id) && supabase) {
+      try {
+        await supabase.from('payments').insert({
+          booking_id: booking.id,
+          email: booking.email || 'customer@example.com',
+          stripe_session_id: payload.txnid,
+          plan_key: planKey || 'basic',
+          amount: finalAmount,
+          currency: 'inr',
+          status: 'pending'
+        });
+      } catch (_) {}
     }
 
     res.json({
@@ -1009,7 +1040,7 @@ router.post('/payu/verify-payment', async (req, res) => {
       appointmentId,
       appointmentNumber,
       isSimulated = false
-    } = req.body;
+    } = req.body || {};
 
     const transactionId = txnid || `PAYU_TXN_${Date.now()}`;
     const cleanAmount = Number(amount || 500);

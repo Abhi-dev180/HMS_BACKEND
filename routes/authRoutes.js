@@ -13,13 +13,15 @@ const {
   updateUser,
   deleteUser,
   forgotPassword,
-  resetPassword
+  resetPassword,
+  loginWithRenewal
 } = require('../controllers/authController');
 const { authMiddleware, roleMiddleware } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
 router.post('/login', login);
+router.post('/login-with-renewal', loginWithRenewal);
 router.post('/register', register);
 router.post('/refresh', refreshToken);
 router.post('/forgot-password', forgotPassword);

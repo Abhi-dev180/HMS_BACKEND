@@ -258,7 +258,7 @@ const sendInvoiceEmail = async (sessionId, invoiceId, bookingId) => {
 
 // ─── Create Stripe Checkout Session (for demo bookings) ──────
 const createCheckoutSession = async (req, res) => {
-  const { demoBookingId, successUrl, cancelUrl } = req.body;
+  const { demoBookingId, successUrl, cancelUrl } = req.body || {};
 
   if (!demoBookingId || !successUrl || !cancelUrl) {
     return res.status(400).json({ message: "Missing required fields" });
@@ -761,7 +761,7 @@ const verifySession = async (req, res) => {
 // ─── POST /api/payments/verify-upi (100% Free UPI QR Payment) ─
 const verifyUpiPayment = async (req, res) => {
   try {
-    const { utr, planKey, amount, upiId, user_id } = req.body;
+    const { utr, planKey, amount, upiId, user_id } = req.body || {};
     const authUser = req.user;
     const userId = user_id || authUser?.id;
     const userEmail = authUser?.email || "superadmin@hospital.com";

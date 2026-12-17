@@ -47,7 +47,7 @@ const uploadMedicalRecord = async (req, res) => {
       return res.status(400).json({ message: 'No file uploaded' });
     }
 
-    const { title, category = 'Other', notes = '' } = req.body;
+    const { title, category = 'Other', notes = '' } = req.body || {};
     const { originalname, mimetype, size, buffer } = req.file;
 
     let fileUrl = '';

@@ -63,7 +63,7 @@ const createLabTest = async (req, res) => {
       refMax = null,
       units = '',
       code = ''
-    } = req.body;
+    } = req.body || {};
 
     if (!name || !name.trim()) {
       return res.status(400).json({ message: 'Test name is required' });

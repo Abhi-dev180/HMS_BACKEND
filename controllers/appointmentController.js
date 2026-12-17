@@ -491,8 +491,8 @@ const bookAppointment = async (req, res) => {
     paymentId,
     paymentAmount,
     paymentMethod
-  } = req.body;
-  const hospitalId = req.body.hospitalId || (req.user.role === 'admin' ? req.user.hospitalId : undefined);
+  } = req.body || {};
+  const hospitalId = (req.body && req.body.hospitalId) || (req.user.role === 'admin' ? req.user.hospitalId : undefined);
   if (!hospitalId || !patientName || !patientPhone || !date || !time) {
     return res.status(400).json({ message: 'Hospital, patient name, mobile number, date and time are required' });
   }
@@ -1014,7 +1014,7 @@ const cancelAppointment = async (req, res) => {
 
 // ─── PUT /api/appointments/:id/status ────────────────────────
 const updateAppointmentStatus = async (req, res) => {
-  const { status, reason, message } = req.body;
+  const { status, reason, message } = req.body || {};
   if (!status || !STATUSES.includes(status)) {
     return res.status(400).json({ message: `Status must be one of: ${STATUSES.join(', ')}` });
   }
@@ -1353,25 +1353,30 @@ const getAppointmentByNumber = async (req, res) => {
   const num = Number(number);
   console.log(`🔍 Looking for appointment number: ${num} (type: ${typeof num})`);
 
-  const { data, error } = await supabase
-    .from(T)
-    .select('id, patientName, patientPhone, email, petName, date, time, hospital, appointmentType, reason, status')
-    .eq('appointment_number', num)
-    .maybeSingle();
-
-  if (error) {
-    console.error('❌ Supabase error:', error);
-    return res.status(500).json({ message: 'Database error' });
+  let data = null;
+  if (supabase) {
+    try {
+      const { data: supaData, error } = await supabase
+        .from(T)
+        .select('id, patientName, patientPhone, email, petName, date, time, hospital, appointmentType, reason, status, appointment_number')
+        .eq('appointment_number', num)
+        .maybeSingle();
+      if (!error && supaData) data = supaData;
+    } catch (e) {
+      console.warn('[appointments] by-number Supabase lookup failed, falling back to db.json:', e.message);
+    }
   }
 
   if (!data) {
-    console.log(`❌ Appointment not found for number: ${num}`);
-    const { data: all } = await supabase
-      .from(T)
-      .select('id, appointment_number')
-      .not('appointment_number', 'is', null)
-      .limit(10);
-    console.log('📋 Existing numbers in DB:', all?.map(r => r.appointment_number) || []);
+    const { readDB } = require('../models');
+    const db = readDB();
+    const local = (db.appointments || []).find(
+      (a) => Number(a.appointment_number ?? a.appointmentNumber) === num
+    );
+    if (local) data = local;
+  }
+
+  if (!data) {
     return res.status(404).json({ message: `Appointment not found for number: ${num}` });
   }
 

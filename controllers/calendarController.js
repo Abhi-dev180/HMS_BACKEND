@@ -75,27 +75,32 @@ const demoEvent = (d) => {
 
 // GET /api/calendar/events?from=YYYY-MM-DD&to=YYYY-MM-DD
 const getCalendarEvents = async (req, res) => {
-  if (!isConfigured()) {
-    return res.status(503).json({ message: 'Calendar is unavailable until Supabase is configured.' });
-  }
-
   const { from, to } = req.query;
   const { role, id: userId, hospitalId } = req.user;
+  const { readDB } = require('../models');
+  const db = readDB();
 
   try {
     // ─── Appointments ─────────────────────────────────────────
-    let appointments = [];
-    let aq = supabase.from('appointments').select('*');
-    if (role === 'admin' && hospitalId) aq = aq.eq('hospitalId', String(hospitalId));
-    else if (role !== 'superadmin' && role !== 'admin' && userId) aq = aq.eq('userId', String(userId));
-    if (from) aq = aq.gte('date', from);
-    if (to) aq = aq.lte('date', to);
+    let appointments = null;
+    if (supabase) {
+      try {
+        let aq = supabase.from('appointments').select('*');
+        if (role === 'admin' && hospitalId) aq = aq.eq('hospitalId', String(hospitalId));
+        else if (role !== 'superadmin' && role !== 'admin' && userId) aq = aq.eq('userId', String(userId));
+        if (from) aq = aq.gte('date', from);
+        if (to) aq = aq.lte('date', to);
 
-    const { data: supaAppts, error: aErr } = await aq;
-    if (aErr) {
-      console.error('[calendar] appointments error, falling back to db.json:', aErr.message);
-      const { readDB } = require('../models');
-      const db = readDB();
+        const { data: supaAppts, error: aErr } = await aq;
+        if (!aErr && Array.isArray(supaAppts)) {
+          appointments = supaAppts;
+        }
+      } catch (err) {
+        console.warn('[calendar] appointments Supabase fallback:', err.message);
+      }
+    }
+
+    if (appointments === null) {
       appointments = (db.appointments || []).filter((a) => {
         if (role === 'admin' && hospitalId && String(a.hospitalId) !== String(hospitalId)) return false;
         if (role !== 'superadmin' && role !== 'admin' && userId && String(a.userId) !== String(userId)) return false;
@@ -103,8 +108,6 @@ const getCalendarEvents = async (req, res) => {
         if (to && a.date && a.date > to) return false;
         return true;
       });
-    } else {
-      appointments = supaAppts || [];
     }
 
     const events = (appointments || [])
@@ -113,17 +116,32 @@ const getCalendarEvents = async (req, res) => {
 
     // ─── Demo meetings (superadmin only) ──────────────────────
     if (role === 'superadmin') {
-      let dq = supabase.from('demo_bookings').select('*').not('scheduled_at', 'is', null);
-      if (from) dq = dq.gte('scheduled_at', `${from}T00:00:00`);
-      if (to) dq = dq.lte('scheduled_at', `${to}T23:59:59`);
+      let demos = null;
+      if (supabase) {
+        try {
+          let dq = supabase.from('demo_bookings').select('*').not('scheduled_at', 'is', null);
+          if (from) dq = dq.gte('scheduled_at', `${from}T00:00:00`);
+          if (to) dq = dq.lte('scheduled_at', `${to}T23:59:59`);
 
-      const { data: demos, error: dErr } = await dq;
-      if (dErr) {
-        // A demo-side failure shouldn't blank the whole calendar.
-        console.error('[calendar] demos error:', dErr);
-      } else {
-        events.push(...(demos || []).map(demoEvent));
+          const { data: supaDemos, error: dErr } = await dq;
+          if (!dErr && Array.isArray(supaDemos)) {
+            demos = supaDemos;
+          }
+        } catch (err) {
+          console.warn('[calendar] demos Supabase fallback:', err.message);
+        }
       }
+
+      if (demos === null) {
+        demos = (db.demos || []).filter((d) => {
+          if (!d.scheduled_at) return false;
+          if (from && d.scheduled_at < `${from}T00:00:00`) return false;
+          if (to && d.scheduled_at > `${to}T23:59:59`) return false;
+          return true;
+        });
+      }
+
+      events.push(...(demos || []).map(demoEvent));
     }
 
     events.sort((x, y) => String(x.start || '').localeCompare(String(y.start || '')));
