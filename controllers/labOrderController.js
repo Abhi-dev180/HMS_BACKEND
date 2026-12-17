@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const { supabase } = require('../config/supabase');
 const { readDB, writeDB } = require('../models');
 const { getBookedSlotsForDate } = require('../services/googleCalendarService');
+const { generateLabReportPdf } = require('../services/labReportPdfService');
 
 const SECRET = process.env.JWT_SECRET || 'secret123';
 
@@ -356,10 +357,79 @@ const submitLabOrderResults = async (req, res) => {
   }
 };
 
+const loadOrderAndResults = async (orderId) => {
+  let order = null;
+  let results = [];
+
+  if (supabase) {
+    try {
+      const { data: oData } = await supabase
+        .from('lab_orders')
+        .select('*')
+        .eq('id', String(orderId))
+        .single();
+      if (oData) order = oData;
+
+      const { data: rData } = await supabase
+        .from('lab_test_results')
+        .select('*')
+        .eq('orderId', String(orderId))
+        .order('createdAt', { ascending: true });
+      if (Array.isArray(rData)) results = rData;
+    } catch (_) {}
+  }
+
+  const db = readDB();
+  if (!order) {
+    order = (db.lab_orders || []).find((o) => String(o.id) === String(orderId)) || null;
+  }
+  if (results.length === 0) {
+    results = (db.lab_test_results || []).filter((r) => String(r.orderId) === String(orderId));
+  }
+
+  return { order, results };
+};
+
+// ─── GET /api/lab-orders/:id/results ──────────────────────────
+const getLabOrderResults = async (req, res) => {
+  try {
+    const { order, results } = await loadOrderAndResults(req.params.id);
+    if (!order) {
+      return res.status(404).json({ message: 'Lab order not found' });
+    }
+    return res.json({ order, results });
+  } catch (err) {
+    console.error('[labOrderController] getLabOrderResults error:', err);
+    return res.status(500).json({ message: 'Failed to load lab results' });
+  }
+};
+
+// ─── GET /api/lab-orders/:id/report-pdf ───────────────────────
+const getLabReportPdf = async (req, res) => {
+  try {
+    const { order, results } = await loadOrderAndResults(req.params.id);
+    if (!order) {
+      return res.status(404).json({ message: 'Lab order not found' });
+    }
+
+    const pdfBuffer = await generateLabReportPdf(order, results);
+    const filename = `lab_report_${order.orderNumber || order.id}.pdf`;
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    return res.send(pdfBuffer);
+  } catch (err) {
+    console.error('[labOrderController] getLabReportPdf error:', err);
+    return res.status(500).json({ message: 'Could not generate lab report PDF' });
+  }
+};
+
 module.exports = {
   createLabOrder,
   getAdminLabOrders,
   getMyLabOrders,
   updateLabOrderStatus,
-  submitLabOrderResults
+  submitLabOrderResults,
+  getLabOrderResults,
+  getLabReportPdf
 };

@@ -153,16 +153,31 @@ const listBookings = async (req, res) => {
             currency: matchedPayment.currency || 'usd',
             status: matchedPayment.status === 'paid' ? 'paid' : 'pending'
           };
-        } else if (booking.stripe_invoice_id) {
+        } else if (booking.stripe_invoice_id || booking.plan_key) {
           const planKey = booking.plan_key || 'basic';
           const planObj = PLANS[planKey] || PLANS['basic'];
           paymentInfo = {
-            plan: planObj?.name || 'Basic Plan',
+            plan: planObj?.name || `${String(planKey).toUpperCase()} Plan`,
             interval: planObj?.intervalLabel || 'quarterly',
             amount: booking.amount || (planObj?.amount ? planObj.amount : 0),
             currency: booking.currency || 'usd',
             status: 'paid'
           };
+        } else if (booking.status === 'completed' && bookingEmail) {
+          const matchedSub = allSubscriptions.find(
+            (s) => s.email && String(s.email).trim().toLowerCase() === bookingEmail && (s.status === 'active' || s.status === 'paid')
+          );
+          if (matchedSub) {
+            const planKey = matchedSub.plan_key || 'basic';
+            const planObj = PLANS[planKey] || PLANS['basic'];
+            paymentInfo = {
+              plan: planObj?.name || `${String(planKey).toUpperCase()} Plan`,
+              interval: planObj?.intervalLabel || matchedSub.plan_type || 'month',
+              amount: matchedSub.amount || (planObj?.amount ? planObj.amount : 0),
+              currency: matchedSub.currency || 'usd',
+              status: 'paid'
+            };
+          }
         }
 
         const { payments, ...rest } = booking;
