@@ -194,13 +194,18 @@ const listBookings = async (req, res) => {
 const inviteToSchedule = async (req, res) => {
   const { id } = req.params;
   try {
-    const { data: booking, error } = await supabase
-      .from(TABLE)
-      .select('*')
-      .eq('id', id)
-      .single();
+    let booking = null;
+    if (supabase) {
+      const { data } = await supabase.from(TABLE).select('*').eq('id', id).single();
+      if (data) booking = data;
+    }
 
-    if (error || !booking) {
+    if (!booking) {
+      const db = readDB();
+      booking = (db.demos || []).find((d) => String(d.id) === String(id));
+    }
+
+    if (!booking) {
       return res.status(404).json({ message: 'Booking not found' });
     }
 
@@ -209,17 +214,31 @@ const inviteToSchedule = async (req, res) => {
       contactName: booking.contact_name,
       hospitalName: booking.hospital_name,
       token: booking.feedback_token
-    });
+    }).catch(() => {});
 
-    const { data: updatedData } = await supabase
-      .from(TABLE)
-      .update({ status: 'invited', updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .select()
-      .single();
+    let updatedData = null;
+    if (supabase) {
+      const { data } = await supabase
+        .from(TABLE)
+        .update({ status: 'invited', updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (data) updatedData = data;
+    }
+
+    if (!updatedData) {
+      const db = readDB();
+      const idx = (db.demos || []).findIndex((d) => String(d.id) === String(id));
+      if (idx !== -1) {
+        db.demos[idx] = { ...db.demos[idx], status: 'invited', updated_at: new Date().toISOString() };
+        writeDB(db);
+        updatedData = db.demos[idx];
+      }
+    }
 
     broadcast('demo_updated', updatedData);
-    return res.json({ message: 'Invitation sent successfully' });
+    return res.json({ message: 'Invitation sent successfully', booking: updatedData });
   } catch (error) {
     console.error('[demo] inviteToSchedule error:', error);
     return res.status(500).json({ message: 'Could not send invitation' });
@@ -232,14 +251,27 @@ const updateBooking = async (req, res) => {
   const updates = req.body;
 
   try {
-    const { data, error } = await supabase
-      .from(TABLE)
-      .update({ ...updates, updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .select()
-      .single();
+    let data = null;
+    if (supabase) {
+      const resUpd = await supabase
+        .from(TABLE)
+        .update({ ...updates, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (!resUpd.error && resUpd.data) data = resUpd.data;
+    }
 
-    if (error) throw error;
+    if (!data) {
+      const db = readDB();
+      const idx = (db.demos || []).findIndex((d) => String(d.id) === String(id));
+      if (idx !== -1) {
+        db.demos[idx] = { ...db.demos[idx], ...updates, updated_at: new Date().toISOString() };
+        writeDB(db);
+        data = db.demos[idx];
+      }
+    }
+
     if (!data) return res.status(404).json({ message: 'Booking not found' });
 
     broadcast('demo_updated', data);
@@ -255,51 +287,55 @@ const completeBooking = async (req, res) => {
   const { id } = req.params;
 
   try {
-    const { data, error } = await supabase
-      .from(TABLE)
-      .update({
-        status: 'completed',
-        completed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', id)
-      .select()
-      .single();
+    let data = null;
+    if (supabase) {
+      const resComp = await supabase
+        .from(TABLE)
+        .update({
+          status: 'completed',
+          completed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', id)
+        .select()
+        .single();
 
-    if (error) {
-      // Fallback if 'completed_at' column missing
-      if (error.message && error.message.includes('completed_at')) {
-        const { data: fallbackData, error: fallbackError } = await supabase
+      if (!resComp.error && resComp.data) {
+        data = resComp.data;
+      } else if (resComp.error?.message?.includes('completed_at')) {
+        const resFb = await supabase
           .from(TABLE)
-          .update({
-            status: 'completed',
-            updated_at: new Date().toISOString()
-          })
+          .update({ status: 'completed', updated_at: new Date().toISOString() })
           .eq('id', id)
           .select()
           .single();
-        if (fallbackError) throw fallbackError;
-        // Send feedback request email
-        if (fallbackData?.email) {
-          await sendFeedbackRequest({
-            to: fallbackData.email,
-            contactName: fallbackData.contact_name,
-            token: fallbackData.feedback_token
-          }).catch(e => console.error('[demo] feedback request email failed:', e));
-        }
-        broadcast('demo_updated', fallbackData);
-        return res.json({ message: 'Booking completed successfully', booking: fallbackData });
+        if (!resFb.error && resFb.data) data = resFb.data;
       }
-      throw error;
     }
 
-    // Send feedback request email
+    if (!data) {
+      const db = readDB();
+      const idx = (db.demos || []).findIndex((d) => String(d.id) === String(id));
+      if (idx !== -1) {
+        db.demos[idx] = {
+          ...db.demos[idx],
+          status: 'completed',
+          completed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        };
+        writeDB(db);
+        data = db.demos[idx];
+      }
+    }
+
+    if (!data) return res.status(404).json({ message: 'Booking not found' });
+
     if (data.email) {
       await sendFeedbackRequest({
         to: data.email,
         contactName: data.contact_name,
         token: data.feedback_token
-      }).catch(e => console.error('[demo] feedback request email failed:', e));
+      }).catch((e) => console.error('[demo] feedback request email failed:', e));
     }
 
     broadcast('demo_updated', data);
@@ -315,12 +351,21 @@ const deleteBooking = async (req, res) => {
   const { id } = req.params;
 
   try {
-    const { error } = await supabase
-      .from(TABLE)
-      .delete()
-      .eq('id', id);
+    let deleted = false;
+    if (supabase) {
+      const { error } = await supabase.from(TABLE).delete().eq('id', id);
+      if (!error) deleted = true;
+    }
 
-    if (error) throw error;
+    if (!deleted) {
+      const db = readDB();
+      const before = (db.demos || []).length;
+      db.demos = (db.demos || []).filter((d) => String(d.id) !== String(id));
+      if (db.demos.length !== before) {
+        writeDB(db);
+        deleted = true;
+      }
+    }
 
     broadcast('demo_deleted', { id });
     return res.json({ message: 'Booking deleted successfully' });

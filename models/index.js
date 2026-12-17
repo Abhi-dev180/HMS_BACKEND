@@ -15,7 +15,16 @@ const getDefaultDB = () => ({
   services: [],
   prescriptions: [],
   prescription_items: [],
-  patient_medical_history: []
+  patient_medical_history: [],
+  demos: [],
+  demo_feedback: [],
+  payments: [],
+  registrations: [],
+  lab_categories: [],
+  lab_tests: [],
+  lab_orders: [],
+  lab_test_results: [],
+  medical_records: []
 });
 
 const readDB = () => {
@@ -28,6 +37,7 @@ const readDB = () => {
     const parsed = JSON.parse(data);
 
     return {
+      ...parsed,
       users: parsed.users || [],
       hospitals: parsed.hospitals || [],
       appointments: parsed.appointments || [],
@@ -39,7 +49,16 @@ const readDB = () => {
       services: parsed.services || [],
       prescriptions: parsed.prescriptions || [],
       prescription_items: parsed.prescription_items || [],
-      patient_medical_history: parsed.patient_medical_history || []
+      patient_medical_history: parsed.patient_medical_history || [],
+      demos: parsed.demos || [],
+      demo_feedback: parsed.demo_feedback || [],
+      payments: parsed.payments || [],
+      registrations: parsed.registrations || [],
+      lab_categories: parsed.lab_categories || [],
+      lab_tests: parsed.lab_tests || [],
+      lab_orders: parsed.lab_orders || [],
+      lab_test_results: parsed.lab_test_results || [],
+      medical_records: parsed.medical_records || []
     };
   } catch (error) {
     console.error('Error reading db:', error);

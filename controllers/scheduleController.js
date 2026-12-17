@@ -2,6 +2,7 @@
 
 // controllers/scheduleController.js
 const { supabase } = require('../config/supabase');
+const { readDB, writeDB } = require('../models');
 const { sendDemoConfirmation, sendMeetingLink } = require('../services/emailService');
 const scheduler = require('../services/schedulerService');
 const calcom = require('../services/calcomService');
@@ -9,22 +10,43 @@ const calcom = require('../services/calcomService');
 const TABLE = 'demo_bookings';
 
 const takenSlots = async (excludeId) => {
-  let q = supabase.from(TABLE).select('scheduled_at').eq('status', 'scheduled').not('scheduled_at', 'is', null);
-  if (excludeId) q = q.neq('id', excludeId);
-  const { data } = await q;
-  return (data || []).map((r) => r.scheduled_at);
+  if (supabase) {
+    try {
+      let q = supabase.from(TABLE).select('scheduled_at').eq('status', 'scheduled').not('scheduled_at', 'is', null);
+      if (excludeId) q = q.neq('id', excludeId);
+      const { data, error } = await q;
+      if (!error && Array.isArray(data)) {
+        return data.map((r) => r.scheduled_at);
+      }
+    } catch (_) {}
+  }
+  const db = readDB();
+  return (db.demos || [])
+    .filter((d) => d.status === 'scheduled' && d.scheduled_at && (!excludeId || String(d.id) !== String(excludeId)))
+    .map((d) => d.scheduled_at);
 };
 
 // GET /api/schedule/:token – show booking details and available slots
 const getScheduleInfo = async (req, res) => {
   const { token } = req.params;
-  const { data: booking, error } = await supabase
-    .from(TABLE)
-    .select('*')
-    .eq('feedback_token', token)
-    .single();
+  let booking = null;
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from(TABLE)
+        .select('*')
+        .eq('feedback_token', token)
+        .single();
+      if (!error && data) booking = data;
+    } catch (_) {}
+  }
 
-  if (error || !booking) {
+  if (!booking) {
+    const db = readDB();
+    booking = (db.demos || []).find((d) => d.feedback_token === token);
+  }
+
+  if (!booking) {
     return res.status(404).json({ message: 'Invalid or expired scheduling link' });
   }
 
@@ -111,13 +133,24 @@ const bookSlot = async (req, res) => {
     });
   }
 
-  const { data: booking, error } = await supabase
-    .from(TABLE)
-    .select('*')
-    .eq('feedback_token', token)
-    .single();
+  let booking = null;
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from(TABLE)
+        .select('*')
+        .eq('feedback_token', token)
+        .single();
+      if (!error && data) booking = data;
+    } catch (_) {}
+  }
 
-  if (error || !booking) {
+  if (!booking) {
+    const db = readDB();
+    booking = (db.demos || []).find((d) => d.feedback_token === token);
+  }
+
+  if (!booking) {
     return res.status(404).json({ message: 'Invalid or expired scheduling link' });
   }
 
@@ -129,13 +162,25 @@ const bookSlot = async (req, res) => {
   let meetingLink = null;
 
   // ✅ Double booking prevention check
-  const { data: existingBookings, error: checkErr } = await supabase
-    .from(TABLE)
-    .select('id')
-    .eq('scheduled_at', finalScheduledAt)
-    .eq('status', 'scheduled');
+  let existingBookings = [];
+  if (supabase) {
+    try {
+      const { data, error: checkErr } = await supabase
+        .from(TABLE)
+        .select('id')
+        .eq('scheduled_at', finalScheduledAt)
+        .eq('status', 'scheduled');
+      if (!checkErr && Array.isArray(data)) existingBookings = data;
+    } catch (_) {}
+  }
+  if (existingBookings.length === 0) {
+    const db = readDB();
+    existingBookings = (db.demos || []).filter(
+      (d) => d.status === 'scheduled' && d.scheduled_at === finalScheduledAt && String(d.id) !== String(booking.id)
+    );
+  }
 
-  if (existingBookings && existingBookings.length > 0) {
+  if (existingBookings.length > 0) {
     return res.status(409).json({ message: 'This time slot has already been booked. Please choose another slot.' });
   }
 
@@ -179,21 +224,48 @@ const bookSlot = async (req, res) => {
   }
 
   // Update the booking
-  const { data: updated, error: updateErr } = await supabase
-    .from(TABLE)
-    .update({
-      scheduled_at: finalScheduledAt,
-      meeting_link: meetingLink,
-      status: 'scheduled',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', booking.id)
-    .select()
-    .single();
+  let updated = null;
+  let updateErr = null;
+  if (supabase) {
+    try {
+      const resUpd = await supabase
+        .from(TABLE)
+        .update({
+          scheduled_at: finalScheduledAt,
+          meeting_link: meetingLink,
+          status: 'scheduled',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', booking.id)
+        .select()
+        .single();
+      if (!resUpd.error && resUpd.data) updated = resUpd.data;
+      else updateErr = resUpd.error;
+    } catch (e) {
+      updateErr = e;
+    }
+  }
 
-  if (updateErr) {
+  if (!updated) {
+    const db = readDB();
+    const idx = (db.demos || []).findIndex((d) => String(d.id) === String(booking.id));
+    if (idx !== -1) {
+      db.demos[idx] = {
+        ...db.demos[idx],
+        scheduled_at: finalScheduledAt,
+        meeting_link: meetingLink,
+        status: 'scheduled',
+        updated_at: new Date().toISOString()
+      };
+      writeDB(db);
+      updated = db.demos[idx];
+      updateErr = null;
+    }
+  }
+
+  if (updateErr || !updated) {
     console.error('[schedule] bookSlot error:', updateErr);
-    if (updateErr.code === '23505') {
+    if (updateErr?.code === '23505') {
       return res.status(409).json({ 
         message: 'This time slot was just taken by someone else. Please pick another slot.' 
       });
