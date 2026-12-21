@@ -7,7 +7,9 @@ const {
   updateLabOrderStatus,
   submitLabOrderResults,
   getLabOrderResults,
-  getLabReportPdf
+  getLabReportPdf,
+  uploadScanMiddleware,
+  uploadScannedReport
 } = require('../controllers/labOrderController');
 
 const router = express.Router();
@@ -17,6 +19,7 @@ router.get('/admin', authMiddleware, roleMiddleware(['admin', 'superadmin']), ge
 router.get('/my-orders', authMiddleware, getMyLabOrders);
 router.patch('/:id/status', authMiddleware, roleMiddleware(['admin', 'superadmin']), updateLabOrderStatus);
 router.post('/:id/results', authMiddleware, roleMiddleware(['admin', 'superadmin']), submitLabOrderResults);
+router.post('/:id/upload-scanned-report', authMiddleware, roleMiddleware(['admin', 'superadmin']), uploadScanMiddleware, uploadScannedReport);
 router.get('/:id/results', authMiddleware, getLabOrderResults);
 router.get('/:id/report-pdf', authMiddleware, getLabReportPdf);
 

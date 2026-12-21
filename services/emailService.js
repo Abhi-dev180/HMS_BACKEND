@@ -731,6 +731,58 @@ const sendPrescriptionFinalizedEmail = async ({
   });
 };
 
+const sendLabReportReadyEmail = async ({
+  to,
+  patientName,
+  orderNumber,
+  hospitalName,
+  downloadUrl,
+  abnormalCount = 0,
+  pdfBuffer = null
+}) => {
+  if (!to) return { ok: false, skipped: true, reason: 'No recipient email' };
+  const dashboardUrl = downloadUrl || `${process.env.FRONTEND_URL || 'http://localhost:5173'}/dashboard/lab-reports`;
+  const alertBanner = abnormalCount > 0
+    ? `<div style="background:#fff1f2;border:1px solid #fecdd3;color:#9f1239;padding:12px 14px;border-radius:10px;margin:16px 0;font-size:13px;">
+         <strong>Attention:</strong> ${abnormalCount} parameter${abnormalCount > 1 ? 's' : ''} in this report fall outside the standard reference range. Please review the report with your doctor.
+       </div>`
+    : `<div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;padding:12px 14px;border-radius:10px;margin:16px 0;font-size:13px;">
+         All measured parameters are ready for review in your patient portal.
+       </div>`;
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;">
+      <div style="background: linear-gradient(135deg, #1e3a8a, #2563eb); padding: 20px 24px; color: #ffffff;">
+        <h2 style="margin: 0; font-size: 20px;">Your Diagnostic Lab Report is Ready</h2>
+        <p style="margin: 6px 0 0; font-size: 13px; opacity: 0.9;">Order ${orderNumber || ''} • ${hospitalName || 'MediPark Diagnostics'}</p>
+      </div>
+      <div style="padding: 24px;">
+        <p style="margin-top: 0;">Dear <strong>${patientName || 'Patient'}</strong>,</p>
+        <p>Your diagnostic lab report for order <strong>${orderNumber || ''}</strong> from <strong>${hospitalName || 'MediPark Diagnostics'}</strong> is now verified and ready to view and download.</p>
+        ${alertBanner}
+        <div style="margin: 24px 0; text-align: center;">
+          <a href="${dashboardUrl}" style="display: inline-block; background: #1e40af; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 999px; font-size: 14px;">
+            View & Download Lab Report
+          </a>
+        </div>
+        <p style="font-size: 12px; color: #64748b; margin-bottom: 0;">
+          Direct link: <a href="${dashboardUrl}" style="color: #2563eb;">${dashboardUrl}</a>
+        </p>
+      </div>
+    </div>
+  `;
+  const attachments = pdfBuffer
+    ? [{ filename: `lab_report_${orderNumber || 'verified'}.pdf`, content: pdfBuffer, contentType: 'application/pdf' }]
+    : [];
+
+  return send({
+    to,
+    subject: `Lab Report Ready: ${orderNumber || 'Diagnostic Report'} - ${hospitalName || 'MediPark'}`,
+    html,
+    attachments
+  });
+};
+
 module.exports = {
   send,
   htmlToText,
@@ -765,5 +817,6 @@ module.exports = {
   sendPaymentReceivedToSuperAdmin,
   sendAppointmentInvoiceEmail,
   sendAppointmentPaymentFailedEmail,
-  sendPrescriptionFinalizedEmail
+  sendPrescriptionFinalizedEmail,
+  sendLabReportReadyEmail
 };

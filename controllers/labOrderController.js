@@ -1,8 +1,53 @@
 const jwt = require('jsonwebtoken');
+const multer = require('multer');
+const cloudinary = require('../config/cloudinary');
 const { supabase } = require('../config/supabase');
 const { readDB, writeDB } = require('../models');
 const { getBookedSlotsForDate } = require('../services/googleCalendarService');
 const { generateLabReportPdf } = require('../services/labReportPdfService');
+const { sendLabReportReadyEmail } = require('../services/emailService');
+const Users = require('../db/users');
+
+const ALLOWED_SCAN_MIME_TYPES = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png'];
+
+const scanUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+  fileFilter: (req, file, cb) => {
+    if (ALLOWED_SCAN_MIME_TYPES.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Invalid file type. Only PDF, JPG, and PNG files are allowed.'));
+    }
+  }
+});
+
+const uploadScanMiddleware = (req, res, next) => {
+  scanUpload.single('report')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ message: err.message || 'Invalid file upload' });
+    }
+    return next();
+  });
+};
+
+const uploadScanBufferToCloudinary = (buffer, originalname, mimetype) => {
+  return new Promise((resolve, reject) => {
+    const resourceType = mimetype === 'application/pdf' ? 'raw' : 'image';
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: 'hms/lab-reports',
+        resource_type: resourceType,
+        public_id: `${Date.now()}-${originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`
+      },
+      (error, result) => {
+        if (error) return reject(error);
+        resolve(result);
+      }
+    );
+    stream.end(buffer);
+  });
+};
 
 const SECRET = process.env.JWT_SECRET || 'secret123';
 
@@ -223,7 +268,39 @@ const getMyLabOrders = async (req, res) => {
       );
     }
 
-    return res.json({ orders });
+    // Enrich orders with parameter results & abnormal counts
+    let allResults = [];
+    if (supabase) {
+      try {
+        const orderIds = orders.map((o) => String(o.id));
+        if (orderIds.length > 0) {
+          const { data: rData } = await supabase
+            .from('lab_test_results')
+            .select('*')
+            .in('orderId', orderIds)
+            .order('createdAt', { ascending: true });
+          if (Array.isArray(rData)) allResults = rData;
+        }
+      } catch (_) {}
+    }
+    const db = readDB();
+    const localResults = db.lab_test_results || [];
+
+    const enrichedOrders = orders.map((o) => {
+      let orderResults = allResults.filter((r) => String(r.orderId) === String(o.id));
+      if (orderResults.length === 0) {
+        orderResults = localResults.filter((r) => String(r.orderId) === String(o.id));
+      }
+      const abnormalCount = orderResults.filter((r) => Boolean(r.isAbnormal)).length;
+      return {
+        ...o,
+        results: orderResults,
+        parameterCount: orderResults.length,
+        abnormalCount
+      };
+    });
+
+    return res.json({ orders: enrichedOrders });
   } catch (err) {
     console.error('[labOrderController] getMyLabOrders error:', err);
     return res.status(500).json({ message: 'Failed to load your lab orders' });
@@ -238,6 +315,40 @@ const VALID_STATUSES = [
   'Delivered'
 ];
 
+const dispatchReportReadyEmail = async (order, origin = null) => {
+  try {
+    if (!order) return;
+    let recipient = order.patientEmail || '';
+    if (!recipient && order.patientId) {
+      const u = await Users.findById(order.patientId).catch(() => null);
+      if (u?.email) recipient = u.email;
+    }
+    if (!recipient) return;
+
+    const { results } = await loadOrderAndResults(order.id);
+    const abnormalCount = (results || []).filter((r) => Boolean(r.isAbnormal)).length;
+    const baseFrontend = origin || process.env.FRONTEND_URL || 'http://localhost:5173';
+    const downloadUrl = `${baseFrontend.replace(/\/$/, '')}/dashboard/lab-reports?order=${encodeURIComponent(order.id)}`;
+
+    let pdfBuffer = null;
+    try {
+      pdfBuffer = await generateLabReportPdf(order, results || []);
+    } catch (_) {}
+
+    await sendLabReportReadyEmail({
+      to: recipient,
+      patientName: order.patientName,
+      orderNumber: order.orderNumber || `#${order.id}`,
+      hospitalName: order.hospitalName,
+      downloadUrl,
+      abnormalCount,
+      pdfBuffer
+    });
+  } catch (err) {
+    console.warn('[labOrderController] Report ready email failed:', err.message);
+  }
+};
+
 // ─── PATCH /api/lab-orders/:id/status ─────────────────────────
 const updateLabOrderStatus = async (req, res) => {
   try {
@@ -251,6 +362,7 @@ const updateLabOrderStatus = async (req, res) => {
     }
 
     const now = new Date().toISOString();
+    let updatedOrder = null;
 
     if (supabase) {
       try {
@@ -262,7 +374,7 @@ const updateLabOrderStatus = async (req, res) => {
           .single();
 
         if (!error && data) {
-          return res.json({ message: 'Lab order status updated', order: data });
+          updatedOrder = data;
         }
       } catch (e) {
         // Fallback to local db.json
@@ -272,18 +384,25 @@ const updateLabOrderStatus = async (req, res) => {
     const db = readDB();
     db.lab_orders = db.lab_orders || [];
     const idx = db.lab_orders.findIndex((o) => String(o.id) === String(id));
-    if (idx === -1) {
+    if (idx !== -1) {
+      db.lab_orders[idx] = {
+        ...db.lab_orders[idx],
+        status,
+        updatedAt: now
+      };
+      writeDB(db);
+      if (!updatedOrder) updatedOrder = db.lab_orders[idx];
+    }
+
+    if (!updatedOrder) {
       return res.status(404).json({ message: 'Lab order not found' });
     }
 
-    db.lab_orders[idx] = {
-      ...db.lab_orders[idx],
-      status,
-      updatedAt: now
-    };
-    writeDB(db);
+    if (status === 'Report Ready') {
+      dispatchReportReadyEmail(updatedOrder, req.headers?.origin).catch(() => {});
+    }
 
-    return res.json({ message: 'Lab order status updated', order: db.lab_orders[idx] });
+    return res.json({ message: 'Lab order status updated', order: updatedOrder });
   } catch (err) {
     console.error('[labOrderController] updateLabOrderStatus error:', err);
     return res.status(500).json({ message: 'Failed to update lab order status' });
@@ -404,6 +523,109 @@ const getLabOrderResults = async (req, res) => {
   }
 };
 
+// ─── POST /api/lab-orders/:id/upload-scanned-report ───────────
+const uploadScannedReport = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!req.file) {
+      return res.status(400).json({ message: 'Please attach a scanned report file (PDF, JPG, or PNG).' });
+    }
+
+    const { order } = await loadOrderAndResults(id);
+    if (!order) {
+      return res.status(404).json({ message: 'Lab order not found' });
+    }
+
+    const { originalname, mimetype, size, buffer } = req.file;
+    const { notes = '', markReady = 'true' } = req.body || {};
+
+    let fileUrl = '';
+    let publicId = null;
+
+    if (
+      process.env.CLOUDINARY_CLOUD_NAME &&
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
+    ) {
+      try {
+        const result = await uploadScanBufferToCloudinary(buffer, originalname, mimetype);
+        fileUrl = result.secure_url;
+        publicId = result.public_id;
+      } catch (cloudErr) {
+        console.warn('[labOrderController] Cloudinary scan upload failed, using data URL fallback:', cloudErr.message);
+        fileUrl = `data:${mimetype};base64,${buffer.toString('base64')}`;
+      }
+    } else {
+      fileUrl = `data:${mimetype};base64,${buffer.toString('base64')}`;
+    }
+
+    const now = new Date().toISOString();
+    const shouldMarkReady = String(markReady) !== 'false' && order.status !== 'Delivered';
+    const nextStatus = shouldMarkReady ? 'Report Ready' : (order.status || 'Order Placed');
+
+    const patch = {
+      scannedReportUrl: fileUrl,
+      scannedReportName: originalname,
+      scannedReportType: mimetype,
+      scannedReportSize: size,
+      scannedReportPublicId: publicId,
+      scannedReportNotes: String(notes || '').trim(),
+      scannedReportUploadedAt: now,
+      scannedReportUploadedBy: req.user?.name || req.user?.email || 'Lab Technician',
+      status: nextStatus,
+      updatedAt: now
+    };
+
+    let updatedOrder = { ...order, ...patch };
+
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('lab_orders')
+          .update(patch)
+          .eq('id', String(id))
+          .select()
+          .single();
+        if (!error && data) {
+          updatedOrder = data;
+        }
+      } catch (e) {
+        console.warn('[labOrderController] Supabase scan update fallback:', e.message);
+      }
+    }
+
+    const db = readDB();
+    db.lab_orders = db.lab_orders || [];
+    const idx = db.lab_orders.findIndex((o) => String(o.id) === String(id));
+    if (idx !== -1) {
+      db.lab_orders[idx] = { ...db.lab_orders[idx], ...patch };
+      updatedOrder = db.lab_orders[idx];
+    } else {
+      db.lab_orders.unshift(updatedOrder);
+    }
+    writeDB(db);
+
+    if (nextStatus === 'Report Ready') {
+      dispatchReportReadyEmail(updatedOrder, req.headers?.origin).catch(() => {});
+    }
+
+    return res.status(201).json({
+      message: 'Scanned report uploaded successfully',
+      order: updatedOrder,
+      scannedReport: {
+        url: fileUrl,
+        fileName: originalname,
+        fileType: mimetype,
+        fileSize: size,
+        uploadedAt: now
+      }
+    });
+  } catch (err) {
+    console.error('[labOrderController] uploadScannedReport error:', err);
+    return res.status(500).json({ message: 'Failed to upload scanned report' });
+  }
+};
+
 // ─── GET /api/lab-orders/:id/report-pdf ───────────────────────
 const getLabReportPdf = async (req, res) => {
   try {
@@ -431,5 +653,7 @@ module.exports = {
   updateLabOrderStatus,
   submitLabOrderResults,
   getLabOrderResults,
-  getLabReportPdf
+  getLabReportPdf,
+  uploadScanMiddleware,
+  uploadScannedReport
 };
