@@ -24,7 +24,10 @@ const getDefaultDB = () => ({
   lab_tests: [],
   lab_orders: [],
   lab_test_results: [],
-  medical_records: []
+  medical_records: [],
+  queue_tokens: [],
+  opd_counters: [],
+  queue_audit_logs: []
 });
 
 const readDB = () => {
@@ -58,7 +61,10 @@ const readDB = () => {
       lab_tests: parsed.lab_tests || [],
       lab_orders: parsed.lab_orders || [],
       lab_test_results: parsed.lab_test_results || [],
-      medical_records: parsed.medical_records || []
+      medical_records: parsed.medical_records || [],
+      queue_tokens: parsed.queue_tokens || [],
+      opd_counters: parsed.opd_counters || [],
+      queue_audit_logs: parsed.queue_audit_logs || []
     };
   } catch (error) {
     console.error('Error reading db:', error);

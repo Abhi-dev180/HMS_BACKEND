@@ -630,6 +630,53 @@ const bookAppointment = async (req, res) => {
   }).catch((e) => console.error('[appointments] superadmin new-booking email failed:', e));
 
   syncGoogleCalendar('create', data).catch((e) => console.error('[appointments] google calendar create failed:', e));
+
+  // Automatically create & broadcast a corresponding Lab Order when booking is a Lab Test
+  if (data.appointmentType === 'Lab Test' || Boolean(data.serviceName)) {
+    try {
+      const dbLab = readDB();
+      dbLab.lab_orders = dbLab.lab_orders || [];
+      const alreadyExists = dbLab.lab_orders.some((o) => String(o.appointmentId) === String(data.id));
+      if (!alreadyExists) {
+        const isHome = String(data.sampleType || '').toLowerCase().includes('home');
+        const labOrderRow = {
+          id: `lab_${data.id}`,
+          appointmentId: String(data.id),
+          orderNumber: `LAB-${data.appointment_number || Math.floor(1000 + Math.random() * 9000)}`,
+          patientId: data.userId || null,
+          patientName: data.patientName || 'Patient',
+          patientEmail: data.email || recipientEmail || '',
+          patientPhone: data.patientPhone || '',
+          hospitalId: String(data.hospitalId),
+          hospitalName: data.hospital || '',
+          collectionType: isHome ? 'Home Collection' : 'Hospital Visit',
+          homeAddress: isHome ? (req.body?.address || '') : '',
+          scheduledDate: data.date || '',
+          scheduledTime: data.time || '',
+          totalAmount: Number(data.paymentAmount || data.servicePrice || 0),
+          paymentStatus: String(data.paymentStatus || 'Paid'),
+          paymentId: data.paymentId || null,
+          paymentMethod: data.paymentMethod || null,
+          serviceName: data.serviceName || null,
+          status: 'Order Placed',
+          testIds: data.serviceId ? [data.serviceId] : [],
+          createdAt: data.createdAt || new Date().toISOString(),
+          updatedAt: data.createdAt || new Date().toISOString()
+        };
+        if (supabase) {
+          try {
+            await supabase.from('lab_orders').insert(labOrderRow);
+          } catch (_) {}
+        }
+        dbLab.lab_orders.unshift(labOrderRow);
+        writeDB(dbLab);
+        broadcast('lab_order_created', labOrderRow);
+      }
+    } catch (labSyncErr) {
+      console.warn('[appointments] lab_order auto-sync warning:', labSyncErr.message);
+    }
+  }
+
   broadcast('appointment_created', data);
   return res.status(201).json({ message: 'Appointment booked successfully', appointment: data });
 };
@@ -822,6 +869,53 @@ const bookPublicAppointment = async (req, res) => {
   }).catch((e) => console.error('[appointments] superadmin new-booking email failed:', e));
 
   await syncGoogleCalendar('create', data);
+
+  // Automatically create & broadcast a corresponding Lab Order when booking is a Lab Test
+  if (data.appointmentType === 'Lab Test' || Boolean(data.serviceName)) {
+    try {
+      const dbLab = readDB();
+      dbLab.lab_orders = dbLab.lab_orders || [];
+      const alreadyExists = dbLab.lab_orders.some((o) => String(o.appointmentId) === String(data.id));
+      if (!alreadyExists) {
+        const isHome = String(data.sampleType || '').toLowerCase().includes('home');
+        const labOrderRow = {
+          id: `lab_${data.id}`,
+          appointmentId: String(data.id),
+          orderNumber: `LAB-${data.appointment_number || Math.floor(1000 + Math.random() * 9000)}`,
+          patientId: data.userId || null,
+          patientName: data.patientName || 'Patient',
+          patientEmail: data.email || '',
+          patientPhone: data.patientPhone || '',
+          hospitalId: String(data.hospitalId),
+          hospitalName: data.hospital || '',
+          collectionType: isHome ? 'Home Collection' : 'Hospital Visit',
+          homeAddress: isHome ? (req.body?.address || '') : '',
+          scheduledDate: data.date || '',
+          scheduledTime: data.time || '',
+          totalAmount: Number(data.paymentAmount || data.servicePrice || 0),
+          paymentStatus: String(data.paymentStatus || 'Paid'),
+          paymentId: data.paymentId || null,
+          paymentMethod: data.paymentMethod || null,
+          serviceName: data.serviceName || null,
+          status: 'Order Placed',
+          testIds: data.serviceId ? [data.serviceId] : [],
+          createdAt: data.createdAt || new Date().toISOString(),
+          updatedAt: data.createdAt || new Date().toISOString()
+        };
+        if (supabase) {
+          try {
+            await supabase.from('lab_orders').insert(labOrderRow);
+          } catch (_) {}
+        }
+        dbLab.lab_orders.unshift(labOrderRow);
+        writeDB(dbLab);
+        broadcast('lab_order_created', labOrderRow);
+      }
+    } catch (labSyncErr) {
+      console.warn('[appointments] public lab_order auto-sync warning:', labSyncErr.message);
+    }
+  }
+
   broadcast('appointment_created', data);
   return res.status(201).json({ message: 'Appointment booked successfully', appointment: data });
 };
@@ -929,17 +1023,30 @@ const getAppointments = async (req, res) => {
       }
     }
 
-    // 2. Combine with local db.json appointments (deduplicating by id)
+    // 2. Combine with local db.json appointments (keeping whichever copy has newer updatedAt)
     const db = readDB();
     const localList = db.appointments || [];
-    const idSet = new Set(allAppointments.map((a) => String(a.id)));
+    const byId = new Map();
+    allAppointments.forEach((a) => {
+      if (a && a.id) byId.set(String(a.id), a);
+    });
 
     localList.forEach((la) => {
-      if (la && la.id && !idSet.has(String(la.id))) {
-        allAppointments.push(la);
-        idSet.add(String(la.id));
+      if (!la || !la.id) return;
+      const key = String(la.id);
+      const existing = byId.get(key);
+      if (!existing) {
+        byId.set(key, la);
+      } else {
+        const existingTs = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const localTs = new Date(la.updatedAt || la.createdAt || 0).getTime();
+        if (localTs > existingTs) {
+          byId.set(key, { ...existing, ...la });
+        }
       }
     });
+
+    allAppointments = Array.from(byId.values());
 
     // 3. Apply role filtering, search, status, and pagination
     const result = filterLocalAppointments(allAppointments, req);
@@ -1053,12 +1160,13 @@ const updateAppointmentStatus = async (req, res) => {
     await syncGoogleCalendar('delete', existing);
   }
 
+  const nowIso = new Date().toISOString();
   let data = null;
   if (supabase) {
     try {
       const resUpd = await supabase
         .from(T)
-        .update({ status, updatedAt: new Date().toISOString() })
+        .update({ status, updatedAt: nowIso })
         .eq('id', req.params.id)
         .select()
         .single();
@@ -1066,17 +1174,16 @@ const updateAppointmentStatus = async (req, res) => {
     } catch (_) {}
   }
 
-  if (!data) {
-    const db = readDB();
-    const idx = (db.appointments || []).findIndex((a) => String(a.id) === String(req.params.id));
-    if (idx !== -1) {
-      db.appointments[idx].status = status;
-      db.appointments[idx].updatedAt = new Date().toISOString();
-      writeDB(db);
-      data = db.appointments[idx];
-    } else {
-      data = { ...existing, status, updatedAt: new Date().toISOString() };
-    }
+  // Always sync local db.json so status updates never go stale between stores
+  const db = readDB();
+  const idx = (db.appointments || []).findIndex((a) => String(a.id) === String(req.params.id));
+  if (idx !== -1) {
+    db.appointments[idx].status = status;
+    db.appointments[idx].updatedAt = data?.updatedAt || nowIso;
+    writeDB(db);
+    if (!data) data = db.appointments[idx];
+  } else if (!data) {
+    data = { ...existing, status, updatedAt: nowIso };
   }
 
   const userEmail = await getUserEmail(existing);
@@ -1182,16 +1289,15 @@ const updateAppointment = async (req, res) => {
     } catch (_) {}
   }
 
-  if (!data) {
-    const db = readDB();
-    const idx = (db.appointments || []).findIndex((a) => String(a.id) === String(id));
-    if (idx !== -1) {
-      db.appointments[idx] = { ...db.appointments[idx], ...patch };
-      writeDB(db);
-      data = db.appointments[idx];
-    } else {
-      data = { ...appt, ...patch };
-    }
+  // Always sync local db.json as well
+  const db = readDB();
+  const idx = (db.appointments || []).findIndex((a) => String(a.id) === String(id));
+  if (idx !== -1) {
+    db.appointments[idx] = { ...db.appointments[idx], ...patch };
+    writeDB(db);
+    if (!data) data = db.appointments[idx];
+  } else if (!data) {
+    data = { ...appt, ...patch };
   }
 
   if (patch.date && patch.time && appt.google_event_id) {

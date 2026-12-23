@@ -141,7 +141,7 @@ const annotateUserWithSubscription = async ({
   startDate,
   expiryDate,
   status,
-}) => {
+}) => { 
   if (!userId) {
     console.warn("[annotateUserWithSubscription] No userId provided, skipping");
     return null;

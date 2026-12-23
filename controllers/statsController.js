@@ -1,12 +1,12 @@
 
-const { supabase, isConfigured } = require('../config/supabase');
+const { supabase, isConfigured, isCircuitOpen } = require('../config/supabase');
 const { readDB } = require('../models');
 
 const isNetErr = (err) =>
-  /fetch failed|timeout|ENOTFOUND|ECONNREFUSED|UND_ERR/i.test(String(err && (err.message || err.details || err)));
+  /fetch failed|timeout|ENOTFOUND|ECONNREFUSED|UND_ERR|circuit-breaker/i.test(String(err && (err.message || err.details || err)));
 
 const countRows = async (table, apply) => {
-  if (supabase) {
+  if (supabase && !isCircuitOpen()) {
     try {
       let q = supabase.from(table).select('*', { count: 'exact', head: true });
       if (apply) q = apply(q);

@@ -79,5 +79,6 @@ if (url && serviceKey) {
 }
 
 const isConfigured = () => supabase !== null;
+const isCircuitOpen = () => Date.now() < offlineUntil;
 
-module.exports = { supabase, isConfigured };
+module.exports = { supabase, isConfigured, isCircuitOpen };
